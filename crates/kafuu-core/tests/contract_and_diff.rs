@@ -171,3 +171,89 @@ async fn diff_detects_missing_type_mismatch_null_and_nested_undocumented_fields(
             && i.json_path == "$.customer.passwordHash"
     }));
 }
+
+#[tokio::test]
+async fn code_first_schema_synthesis_openapi_31_export_and_3_tier_resolution() {
+    use kafuu_core::config::KafuuConfig;
+    use kafuu_core::contract::openapi::{export_openapi_31, OpenApiCatalog};
+    use kafuu_core::contract::schema_synth::DtoSchemaIndex;
+    use kafuu_core::contract::ContractResolver;
+    use kafuu_core::indexer::symbol_table::SymbolTable;
+    use kafuu_core::model::ContractSource;
+    use kafuu_core::parser::ParserRegistry;
+    use std::path::PathBuf;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("aspnet_sample");
+
+    let registry = ParserRegistry::with_defaults().expect("parser registry");
+    let files = registry
+        .parse_workspace(&fixture_root, "auto")
+        .expect("parse aspnet_sample");
+    let dto_index = DtoSchemaIndex::from_extracted_files(&files);
+    let mut table = SymbolTable::build(files, &KafuuConfig::default()).expect("symbol table");
+
+    for ep in &mut table.endpoints {
+        dto_index.enrich_endpoint_schemas(ep);
+    }
+
+    let create_ep = table
+        .endpoints
+        .iter()
+        .find(|e| e.endpoint_id == "POST:/api/orders")
+        .expect("POST:/api/orders");
+    let rb = create_ep
+        .request_body
+        .as_ref()
+        .expect("request_body present");
+    let rb_schema = rb.json_schema.as_ref().expect("compiled json_schema");
+    assert_eq!(rb_schema["properties"]["orderNumber"]["minLength"], 3);
+    assert_eq!(
+        rb.sample_json.as_ref().expect("sample_json")["orderNumber"],
+        "string"
+    );
+
+    let exported = export_openapi_31(
+        "Sample API",
+        "1.0.0",
+        Some("http://localhost:5032"),
+        &table.endpoints,
+        &dto_index,
+    );
+    assert_eq!(exported["openapi"], "3.1.0");
+    assert!(exported["paths"]["/api/orders"]["post"]["requestBody"].is_object());
+    assert!(exported["components"]["schemas"]["CreateOrderDto"].is_object());
+    assert!(exported["components"]["securitySchemes"]["bearerAuth"].is_object());
+
+    // 3-tier resolution: CodeInference fallback
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg = KafuuConfig::default();
+    let mut resolver = ContractResolver::load(tmp.path(), &cfg)
+        .await
+        .expect("resolver");
+    resolver.register_code_inferred(&table.endpoints, &dto_index);
+    let resolved = resolver
+        .resolve_contract(tmp.path(), "POST:/api/orders")
+        .expect("resolve")
+        .expect("code-inferred contract");
+    assert!(matches!(
+        resolved.source,
+        ContractSource::CodeInference { .. }
+    ));
+
+    // Live OpenAPI discovery via wiremock
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/swagger/v1/swagger.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&exported))
+        .mount(&server)
+        .await;
+    let discovered = OpenApiCatalog::try_discover_live(&server.uri(), 1000)
+        .await
+        .expect("live swagger discovery");
+    assert!(discovered.get_operation("POST:/api/orders").is_some());
+}
