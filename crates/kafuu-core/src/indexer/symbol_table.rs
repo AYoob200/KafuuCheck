@@ -173,14 +173,14 @@ impl SymbolTable {
                     guards_and_middlewares: ep.guards_and_middlewares,
                     file_path: file.rel_path.clone(),
                     line: ep.line,
-                    tag: String::new(),
-                    summary: None,
-                    description: None,
-                    deprecated: false,
-                    requires_auth: false,
-                    parameters: Vec::new(),
-                    request_body: None,
-                    response_type: None,
+                    tag: ep.tag,
+                    summary: ep.summary,
+                    description: ep.description,
+                    deprecated: ep.deprecated,
+                    requires_auth: ep.requires_auth,
+                    parameters: ep.parameters,
+                    request_body: ep.request_body,
+                    response_type: ep.response_type,
                 });
             }
         }

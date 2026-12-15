@@ -1,8 +1,11 @@
 //! ASP.NET Core framework adapter (`FrameworkAdapter` implementation).
 
 use crate::error::{KafuuError, KafuuResult};
-use crate::model::{FunctionNode, GuardInfo, GuardKind, HttpMethod, NodeRole};
-use crate::parser::csharp::{extract_params, scan_method_body};
+use crate::model::{
+    EndpointParameter, FunctionNode, GuardInfo, GuardKind, HttpMethod, NodeRole, ParamLocation,
+    RequestBodyMeta,
+};
+use crate::parser::csharp::{extract_params_with_meta, scan_method_body_with_flows};
 use crate::parser::{
     ExtractedBusDispatch, ExtractedFile, ExtractedMethod, ExtractedType, FrameworkAdapter,
     FrameworkKind, RawEndpoint, SourceLanguage,
@@ -171,18 +174,65 @@ fn enrich_controllers(file: &mut ExtractedFile) {
             }
         }
 
+        let requires_auth = guards.iter().any(|g| g.kind == GuardKind::Auth)
+            && !method
+                .decorators_or_attrs
+                .iter()
+                .any(|a| attr_base_name(a) == "AllowAnonymous");
+        let deprecated = method
+            .decorators_or_attrs
+            .iter()
+            .any(|a| attr_base_name(a) == "Obsolete")
+            || owner_type
+                .decorators_or_attrs
+                .iter()
+                .any(|a| attr_base_name(a) == "Obsolete");
+        let tag = owner_type
+            .decorators_or_attrs
+            .iter()
+            .find(|a| attr_base_name(a) == "Tags")
+            .and_then(|a| extract_attr_first_string_arg(a))
+            .unwrap_or_else(|| {
+                owner_type
+                    .name
+                    .strip_suffix("Controller")
+                    .unwrap_or(&owner_type.name)
+                    .to_string()
+            });
+        let response_type = method
+            .raw_return_type
+            .as_deref()
+            .and_then(unwrap_aspnet_response_type)
+            .or_else(|| extract_produces_response_type(&method.decorators_or_attrs));
+
         method.inferred_role = NodeRole::Entry;
         for (http_method, template) in http_endpoints {
+            let method_route = template.or_else(|| fallback_route.clone());
+            let full_template = format!(
+                "{}/{}",
+                controller_prefix.as_deref().unwrap_or(""),
+                method_route.as_deref().unwrap_or("")
+            );
+            let (parameters, request_body) =
+                build_aspnet_params_and_body(http_method, &full_template, method);
             file.raw_endpoints.push(RawEndpoint {
                 http_method,
                 controller_prefix: controller_prefix.clone(),
-                method_route: template.or_else(|| fallback_route.clone()),
+                method_route,
                 controller_name: Some(owner_type.name.clone()),
                 action_name: Some(method.name.clone()),
                 framework: FrameworkKind::AspNetCore,
                 entry_node_id: method.node_id.clone(),
                 guards_and_middlewares: guards.clone(),
                 line: method.line,
+                tag: tag.clone(),
+                summary: method.doc_summary.clone(),
+                description: method.doc_description.clone(),
+                deprecated,
+                requires_auth,
+                parameters,
+                request_body,
+                response_type: response_type.clone(),
             });
         }
     }
@@ -341,15 +391,24 @@ fn try_extract_map_endpoint(
             slug.trim_matches('_'),
             line
         );
-        let inputs = handler_expr
+        let (inputs, param_attrs, param_defaults) = handler_expr
             .child_by_field_name("parameters")
-            .map(|pl| extract_params(pl, bytes))
+            .map(|pl| extract_params_with_meta(pl, bytes))
             .unwrap_or_default();
         let node_id = FunctionNode::build_id(&file.rel_path, None, &synth_name, &inputs);
         let mut local_var_types = HashMap::new();
         let mut calls = Vec::new();
+        let mut local_flows = Vec::new();
+        let mut return_flows = Vec::new();
         if let Some(body) = handler_expr.child_by_field_name("body") {
-            scan_method_body(body, bytes, &mut local_var_types, &mut calls);
+            scan_method_body_with_flows(
+                body,
+                bytes,
+                &mut local_var_types,
+                &mut calls,
+                &mut local_flows,
+                &mut return_flows,
+            );
         }
 
         file.methods.push(ExtractedMethod {
@@ -362,9 +421,16 @@ fn try_extract_map_endpoint(
             is_async: node_text(handler_expr, bytes).contains("async"),
             inputs,
             return_type: None,
+            raw_return_type: None,
+            doc_summary: None,
+            doc_description: None,
+            param_attrs,
+            param_defaults,
             decorators_or_attrs: Vec::new(),
             local_var_types,
             calls,
+            local_flows,
+            return_flows,
             inferred_role: NodeRole::Entry,
         });
         node_id
@@ -390,6 +456,26 @@ fn try_extract_map_endpoint(
     };
 
     let guards_and_middlewares = collect_fluent_minimal_guards(invocation, bytes);
+    let requires_auth = guards_and_middlewares
+        .iter()
+        .any(|g| g.kind == GuardKind::Auth);
+    let tag = controller_prefix
+        .as_deref()
+        .map(|p| p.trim_start_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "MinimalApi".to_string());
+    let full_template = format!(
+        "{}/{}",
+        controller_prefix.as_deref().unwrap_or(""),
+        normalized_method_route
+    );
+    let (parameters, request_body) = file
+        .methods
+        .iter()
+        .find(|m| m.node_id == entry_node_id)
+        .map(|m| build_aspnet_params_and_body(http_method, &full_template, m))
+        .unwrap_or_default();
+
     file.raw_endpoints.push(RawEndpoint {
         http_method,
         controller_prefix,
@@ -400,6 +486,14 @@ fn try_extract_map_endpoint(
         entry_node_id,
         guards_and_middlewares,
         line,
+        tag,
+        summary: None,
+        description: None,
+        deprecated: false,
+        requires_auth,
+        parameters,
+        request_body,
+        response_type: None,
     });
 }
 
@@ -594,4 +688,196 @@ fn infer_remaining_roles(file: &mut ExtractedFile) {
             method.inferred_role = NodeRole::Service;
         }
     }
+}
+
+fn unwrap_aspnet_response_type(raw: &str) -> Option<String> {
+    let mut cur = raw.trim();
+    loop {
+        let unwrapped = strip_generic_wrapper(cur, "Task")
+            .or_else(|| strip_generic_wrapper(cur, "ValueTask"))
+            .or_else(|| strip_generic_wrapper(cur, "ActionResult"));
+        match unwrapped {
+            Some(next) => cur = next.trim(),
+            None => break,
+        }
+    }
+    let clean = cur.trim();
+    if clean.is_empty()
+        || matches!(
+            clean,
+            "void" | "Task" | "ValueTask" | "IActionResult" | "ActionResult" | "IResult"
+        )
+    {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+fn strip_generic_wrapper<'a>(ty: &'a str, wrapper: &str) -> Option<&'a str> {
+    let rest = ty.strip_prefix(wrapper)?.trim_start();
+    let inner = rest.strip_prefix('<')?.strip_suffix('>')?;
+    Some(inner)
+}
+
+fn extract_produces_response_type(attrs: &[String]) -> Option<String> {
+    for attr in attrs {
+        if attr_base_name(attr) == "ProducesResponseType" {
+            if let Some(pos) = attr.find("typeof(") {
+                let rest = &attr[pos + "typeof(".len()..];
+                if let Some(end) = rest.find(')') {
+                    let ty = rest[..end].trim();
+                    if !ty.is_empty() {
+                        return Some(ty.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_aspnet_params_and_body(
+    http_method: HttpMethod,
+    route_template: &str,
+    method: &ExtractedMethod,
+) -> (Vec<EndpointParameter>, Option<RequestBodyMeta>) {
+    let mut route_params: Vec<String> = Vec::new();
+    let mut rest = route_template;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        if let Some(close) = after.find('}') {
+            let segment = &after[..close];
+            let pname = segment
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches('?')
+                .to_lowercase();
+            if !pname.is_empty() {
+                route_params.push(pname);
+            }
+            rest = &after[close + 1..];
+        } else {
+            break;
+        }
+    }
+
+    let mut parameters = Vec::new();
+    let mut request_body = None;
+
+    for (idx, param) in method.inputs.iter().enumerate() {
+        let base_type = param.type_name.trim_end_matches('?').trim();
+        if base_type == "CancellationToken" {
+            continue;
+        }
+        let attrs = method
+            .param_attrs
+            .get(idx)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let default_value = method.param_defaults.get(idx).cloned().flatten();
+
+        let attr_names: Vec<&str> = attrs.iter().map(|a| attr_base_name(a)).collect();
+        if attr_names.contains(&"FromServices") {
+            continue;
+        }
+
+        if attr_names.contains(&"FromBody") {
+            request_body = Some(RequestBodyMeta {
+                dto_type_name: Some(base_type.to_string()),
+                code_param_name: Some(param.name.clone()),
+                required: !param.is_optional,
+                content_type: "application/json".to_string(),
+                json_schema: None,
+                sample_json: None,
+            });
+            continue;
+        }
+        if attr_names.contains(&"FromForm") {
+            request_body = Some(RequestBodyMeta {
+                dto_type_name: Some(base_type.to_string()),
+                code_param_name: Some(param.name.clone()),
+                required: !param.is_optional,
+                content_type: "multipart/form-data".to_string(),
+                json_schema: None,
+                sample_json: None,
+            });
+            continue;
+        }
+
+        let location = if attr_names.contains(&"FromRoute") {
+            ParamLocation::Path
+        } else if attr_names.contains(&"FromHeader") {
+            ParamLocation::Header
+        } else if attr_names.contains(&"FromQuery") {
+            ParamLocation::Query
+        } else if route_params.contains(&param.name.to_lowercase()) {
+            ParamLocation::Path
+        } else if is_simple_aspnet_type(base_type) {
+            ParamLocation::Query
+        } else if matches!(
+            http_method,
+            HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
+        ) {
+            request_body = Some(RequestBodyMeta {
+                dto_type_name: Some(base_type.to_string()),
+                code_param_name: Some(param.name.clone()),
+                required: !param.is_optional,
+                content_type: "application/json".to_string(),
+                json_schema: None,
+                sample_json: None,
+            });
+            continue;
+        } else {
+            ParamLocation::Query
+        };
+
+        let required = location == ParamLocation::Path || !param.is_optional;
+        parameters.push(EndpointParameter {
+            name: param.name.clone(),
+            code_param_name: param.name.clone(),
+            location,
+            type_name: base_type.to_string(),
+            required,
+            default_value,
+            description: None,
+            constraints: Vec::new(),
+        });
+    }
+
+    (parameters, request_body)
+}
+
+fn is_simple_aspnet_type(ty: &str) -> bool {
+    let clean = ty.trim_end_matches('?').trim();
+    matches!(
+        clean,
+        "string"
+            | "String"
+            | "int"
+            | "Int32"
+            | "long"
+            | "Int64"
+            | "short"
+            | "Int16"
+            | "byte"
+            | "Byte"
+            | "bool"
+            | "Boolean"
+            | "decimal"
+            | "Decimal"
+            | "double"
+            | "Double"
+            | "float"
+            | "Single"
+            | "uint"
+            | "ulong"
+            | "Guid"
+            | "DateTime"
+            | "DateTimeOffset"
+            | "DateOnly"
+            | "TimeOnly"
+    )
 }

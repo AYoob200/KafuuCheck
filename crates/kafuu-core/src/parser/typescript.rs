@@ -306,6 +306,8 @@ fn extract_type_declaration(
         decorators_or_attrs,
         fields,
         line: node.start_position().row + 1,
+        doc_summary: None,
+        enum_values: Vec::new(),
     });
 }
 
@@ -323,6 +325,13 @@ fn extract_ts_field(node: Node<'_>, bytes: &[u8], fields: &mut Vec<ExtractedFiel
         name,
         type_name: simplify_ts_base_identifier(&raw_type),
         raw_type,
+        json_name_override: None,
+        is_nullable: false,
+        is_optional: false,
+        default_value: None,
+        decorators_or_attrs: Vec::new(),
+        constraints: Vec::new(),
+        is_public_dto_member: false,
     });
 }
 
@@ -363,6 +372,13 @@ fn extract_ts_constructor_di(node: Node<'_>, bytes: &[u8], fields: &mut Vec<Extr
             name,
             type_name: simplify_ts_base_identifier(&raw_type),
             raw_type,
+            json_name_override: None,
+            is_nullable: false,
+            is_optional: false,
+            default_value: None,
+            decorators_or_attrs: Vec::new(),
+            constraints: Vec::new(),
+            is_public_dto_member: false,
         });
     }
 }
@@ -469,6 +485,7 @@ fn extract_ts_method(
         scan_ts_body(body, bytes, &mut local_var_types, &mut calls);
     }
 
+    let param_count = inputs.len();
     Some(ExtractedMethod {
         node_id,
         name,
@@ -478,11 +495,18 @@ fn extract_ts_method(
         end_line: node.end_position().row + 1,
         is_async,
         inputs,
-        return_type: return_type.map(|rt| simplify_ts_type(&rt)),
+        return_type: return_type.as_deref().map(simplify_ts_type),
         decorators_or_attrs,
         local_var_types,
         calls,
         inferred_role: NodeRole::Utility,
+        doc_summary: None,
+        doc_description: None,
+        raw_return_type: return_type,
+        param_attrs: vec![Vec::new(); param_count],
+        param_defaults: vec![None; param_count],
+        local_flows: Vec::new(),
+        return_flows: Vec::new(),
     })
 }
 
@@ -519,6 +543,7 @@ fn extract_function_declaration(
         scan_ts_body(body, bytes, &mut local_var_types, &mut calls);
     }
 
+    let param_count = inputs.len();
     Some(ExtractedMethod {
         node_id,
         name,
@@ -528,11 +553,18 @@ fn extract_function_declaration(
         end_line: node.end_position().row + 1,
         is_async,
         inputs,
-        return_type: return_type.map(|rt| simplify_ts_type(&rt)),
+        return_type: return_type.as_deref().map(simplify_ts_type),
         decorators_or_attrs: Vec::new(),
         local_var_types,
         calls,
         inferred_role: NodeRole::Utility,
+        doc_summary: None,
+        doc_description: None,
+        raw_return_type: return_type,
+        param_attrs: vec![Vec::new(); param_count],
+        param_defaults: vec![None; param_count],
+        local_flows: Vec::new(),
+        return_flows: Vec::new(),
     })
 }
 
@@ -627,6 +659,7 @@ fn extract_ts_call(
         arg_count,
         first_arg_constructed_type,
         call_site_line: node.start_position().row + 1,
+        args: Vec::new(),
     })
 }
 

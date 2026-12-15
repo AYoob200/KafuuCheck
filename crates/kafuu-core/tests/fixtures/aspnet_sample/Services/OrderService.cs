@@ -1,9 +1,24 @@
+using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using SampleApi.Data;
 using SampleApi.Features.Orders;
 
 namespace SampleApi.Services;
 
-public record CreateOrderDto(string Number);
+public enum OrderStatus
+{
+    Pending,
+    Paid,
+    Shipped,
+}
+
+public class CreateOrderDto
+{
+    [Required]
+    [MinLength(3)]
+    [JsonPropertyName("orderNumber")]
+    public string Number { get; set; } = string.Empty;
+}
 
 public interface IOrderService
 {

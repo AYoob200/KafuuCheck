@@ -196,6 +196,14 @@ fn enrich_nest_controllers(file: &mut ExtractedFile) {
                 entry_node_id: method.node_id.clone(),
                 guards_and_middlewares: guards.clone(),
                 line: method.line,
+                tag: String::new(),
+                summary: None,
+                description: None,
+                deprecated: false,
+                requires_auth: false,
+                parameters: Vec::new(),
+                request_body: None,
+                response_type: None,
             });
         }
     }
