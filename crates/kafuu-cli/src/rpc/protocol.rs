@@ -11,6 +11,7 @@ pub const WORKSPACE_NOT_INDEXED: i32 = -32001;
 pub const CONFIG_ERROR: i32 = -32002;
 pub const CONTRACT_ERROR: i32 = -32003;
 pub const HTTP_PROBE_ERROR: i32 = -32004;
+pub const SECURITY_ERROR: i32 = -32005;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -56,6 +57,7 @@ impl RpcErrorPayload {
             KafuuError::InvalidWorkspace { .. }
             | KafuuError::EndpointNotFound { .. }
             | KafuuError::InvalidInput(_) => INVALID_PARAMS,
+            KafuuError::SecurityViolation(_) => SECURITY_ERROR,
             KafuuError::Parser { .. } | KafuuError::Io { .. } | KafuuError::Json(_) => {
                 INTERNAL_ERROR
             }

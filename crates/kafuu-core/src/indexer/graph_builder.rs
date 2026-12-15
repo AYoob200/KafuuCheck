@@ -3,7 +3,7 @@
 use crate::error::{KafuuError, KafuuResult};
 use crate::indexer::symbol_table::SymbolTable;
 use crate::model::{
-    CallEdge, DispatchKind, EdgeConfidence, EndpointMeta, FunctionMap, FunctionNode,
+    CallEdge, DataFlowGraph, DispatchKind, EdgeConfidence, EndpointMeta, FunctionMap, FunctionNode,
     MapConfidenceSummary,
 };
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -128,6 +128,7 @@ impl WorkspaceGraph {
             nodes,
             edges,
             map_confidence,
+            data_flow: DataFlowGraph::default(),
         })
     }
 

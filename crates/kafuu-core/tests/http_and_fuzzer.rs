@@ -27,6 +27,14 @@ fn make_endpoint(
         guards_and_middlewares: vec![],
         file_path: "Controllers/OrdersController.cs".to_string(),
         line: 10,
+        tag: String::new(),
+        summary: None,
+        description: None,
+        deprecated: false,
+        requires_auth: false,
+        parameters: vec![],
+        request_body: None,
+        response_type: None,
     }
 }
 

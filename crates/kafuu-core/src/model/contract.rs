@@ -16,6 +16,11 @@ pub enum ContractSource {
         /// Workspace-relative path to the snapshot JSON file.
         path: String,
     },
+    /// Synthesized directly from workspace C# or TypeScript DTO source code.
+    CodeInference {
+        /// Root DTO or return type name used for inference.
+        dto_name: String,
+    },
     /// No contract source available for the endpoint.
     None,
 }

@@ -1,5 +1,6 @@
 //! Call-graph node, edge, confidence, and `FunctionMap` domain models.
 
+use crate::model::dataflow::DataFlowGraph;
 use crate::model::endpoint::EndpointMeta;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -228,6 +229,9 @@ pub struct FunctionMap {
     pub edges: Vec<CallEdge>,
     /// Aggregate resolution confidence summary.
     pub map_confidence: MapConfidenceSummary,
+    /// Cross-function parameter, CQRS, and return-value data-flow lineage.
+    #[serde(default)]
+    pub data_flow: DataFlowGraph,
 }
 
 #[cfg(test)]
@@ -383,10 +387,19 @@ mod tests {
                 guards_and_middlewares: vec![],
                 file_path: "Controllers/OrdersController.cs".to_string(),
                 line: 12,
+                tag: String::new(),
+                summary: None,
+                description: None,
+                deprecated: false,
+                requires_auth: false,
+                parameters: vec![],
+                request_body: None,
+                response_type: None,
             },
             nodes,
             edges: vec![],
             map_confidence: MapConfidenceSummary::from_edges(&[]),
+            data_flow: DataFlowGraph::default(),
         };
 
         let val = serde_json::to_value(&map).unwrap();

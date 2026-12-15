@@ -1,14 +1,29 @@
 //! Canonical domain models serialized across KafuuCheck subsystems and RPCs.
 
 pub mod contract;
+pub mod dataflow;
+pub mod dto;
 pub mod endpoint;
+pub mod execution;
 pub mod graph;
 pub mod scorecard;
 
 pub use contract::{
     ContractIssue, ContractIssueKind, ContractSource, DiffResult, ExpectedContract,
 };
-pub use endpoint::{EndpointMeta, GuardInfo, GuardKind, HttpMethod};
+pub use dataflow::{
+    ArgFlowBinding, DataFlowGraph, DataFlowOrigin, FailurePinpoint, FlowStepStatus, LiveFlowStep,
+    LiveFlowTrace, NodeDataFlow,
+};
+pub use dto::{DtoField, DtoKind, DtoSchema, FieldConstraint};
+pub use endpoint::{
+    EndpointMeta, EndpointParameter, GuardInfo, GuardKind, HttpMethod, ParamLocation,
+    RequestBodyMeta,
+};
+pub use execution::{
+    AuthPreset, BodyPayload, EndpointSwaggerSpec, HttpExecutionResult, InteractiveRequest,
+    RequestEcho, SourceLine, SourceSnippet,
+};
 pub use graph::{
     CallEdge, DispatchKind, EdgeConfidence, FunctionMap, FunctionNode, MapConfidenceSummary,
     NodeRole, ParamInfo,
