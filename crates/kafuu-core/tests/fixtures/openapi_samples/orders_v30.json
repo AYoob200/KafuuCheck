@@ -1,0 +1,48 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Sample Orders API",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/Orders/{orderId}": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Order details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "OrderDto": {
+        "type": "object",
+        "required": ["id", "number"],
+        "properties": {
+          "id": { "type": "string" },
+          "number": { "type": "string" },
+          "notes": { "type": "string", "nullable": true },
+          "customer": {
+            "type": "object",
+            "required": ["email"],
+            "properties": {
+              "email": { "type": "string" }
+            }
+          },
+          "parentOrder": {
+            "$ref": "#/components/schemas/OrderDto"
+          }
+        }
+      }
+    }
+  }
+}

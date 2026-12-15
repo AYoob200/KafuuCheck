@@ -1,0 +1,10 @@
+/target
+/.kafuu
+/plan
+/progress-reports
+/PROJECT_EVALUATION.md
+**/*.rs.bk
+*.pdb
+.DS_Store
+Thumbs.db
+.env

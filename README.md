@@ -1,0 +1,204 @@
+<div align="center">
+
+<!-- [TODO: Insert UI screenshot or demo GIF of `kafuucheck serve` / CLI output] -->
+![KafuuCheck Banner](https://via.placeholder.com/900x360.png?text=KafuuCheck+%E2%80%94+Backend+Inspector+%26+Readiness+Evaluator)
+
+# KafuuCheck
+
+**A zero-injection, deterministic backend inspector, call-graph mapper, and 4-pillar readiness evaluator for C# / ASP.NET Core and TypeScript / NestJS APIs.**
+
+[![Rust](https://img.shields.io/badge/Rust-1.78%2B-orange?logo=rust)](https://www.rust-lang.org/)
+[![Edition](https://img.shields.io/badge/Edition-2021-blue)](https://doc.rust-lang.org/edition-guide/)
+[![Tree-sitter](https://img.shields.io/badge/AST-Tree--sitter-green)](https://tree-sitter.github.io/tree-sitter/)
+[![Axum](https://img.shields.io/badge/Server-Axum%200.7-informational)](https://github.com/tokio-rs/axum)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#contributing--license)
+
+</div>
+
+---
+
+## About The Project
+
+KafuuCheck bridges static source-code analysis with live runtime HTTP verification in a single native Rust binary. Without requiring code instrumentation or external runtimes, it extracts endpoint call chains from backend repositories, links them to OpenAPI 3.x schemas or baseline response snapshots, probes live endpoints, and produces deterministic readiness verdicts and SARIF reports.
+
+### Key Features
+
+- **Multi-Language Static Call-Graph Mapping:** Native Tree-sitter AST extractors for **C# (ASP.NET Core, Minimal APIs, MediatR)** and **TypeScript (NestJS, `@nestjs/cqrs`)**, paired with a two-pass scoped symbol resolver and `petgraph` call-graph builder (`FunctionMap`).
+- **Reverse Blast-Radius Analysis:** Given a source file and line number (`map/affectedEndpoints`), traces incoming callers across interfaces and CQRS/Mediator buses to identify every affected HTTP endpoint.
+- **Contract Validation & Baseline Snapshots:** Supports OpenAPI 3.0.x / 3.1.x (JSON & YAML) with cycle-safe `$ref` and `nullable` normalization, plus automatic local JSON Schema snapshot inference (`.kafuu/snapshots/`).
+- **Warmed HTTP Probing & Safe Scoped Fuzzing:** Runs unmeasured warmup requests followed by timed samples to compute median (`p50`) latency and payload byte size, with opt-in, route-excluded sequential edge-case fuzzing and stack-trace / SQL leak detection.
+- **Deterministic 4-Pillar Readiness Scorecard:** Evaluates `ContractAccuracy`, `LatencyThreshold`, `PayloadEfficiency`, and `ErrorPredictability` into `Pass`, `Warning`, `Fail`, or `Skipped`—strictly decoupled from static architecture lints.
+- **Three Execution Surfaces in One Binary (`kafuucheck`):**
+  - `check` — Headless CLI/CI gate with `table`, `json`, and OASIS `sarif` v2.1.0 exporters.
+  - `serve` — Local `axum` HTTP (`POST /rpc`) + WebSocket (`GET /ws`) JSON-RPC 2.0 server with an embedded Web UI (`rust-embed`).
+  - `--stdio` — LSP `Content-Length`-framed JSON-RPC 2.0 sidecar over `stdin`/`stdout` with logs isolated to `stderr`.
+
+---
+
+## Architecture & Tech Stack
+
+KafuuCheck is structured as a two-crate Cargo workspace separating pure analysis logic from transport hosts:
+
+```text
+KafuuCheck/
+├── crates/
+│   ├── kafuu-core/    # Pure, transport-agnostic engine library (`WorkspaceEngine`)
+│   └── kafuu-cli/     # Unified `kafuucheck` binary (`check`, `serve`, `--stdio`)
+├── ui/dist/           # Embedded offline-capable Web UI shell (`rust-embed`)
+└── kafuu.example.toml # Documented configuration template
+```
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Core Language & Async Runtime** | Rust (`1.78+`, Edition 2021), `tokio`, `rayon`, `ignore`, `thiserror`, `tracing` |
+| **Static AST & Graph Engine** | `tree-sitter`, `tree-sitter-c-sharp`, `tree-sitter-typescript`, `petgraph`, `globset` |
+| **Contracts & HTTP Probing** | `serde`, `serde_json`, `serde_yaml`, `toml`, `jsonschema` (offline), `reqwest` (`rustls-tls`) |
+| **CLI, Server & Embedded UI** | `clap`, `axum` (HTTP + WebSockets), `tower-http`, `rust-embed`, `mime_guess`, HTML5/JS |
+| **Target Backend Stacks** | C# / ASP.NET Core (Controllers, Minimal APIs, MediatR), TypeScript / NestJS (`@nestjs/cqrs`) |
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- **Rust Toolchain:** `rustc` and `cargo` `>= 1.78` ([rustup.rs](https://rustup.rs/))
+- **Git**
+
+### Installation
+
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/[TODO: Insert GitHub username]/KafuuCheck.git
+   cd KafuuCheck
+   ```
+
+2. Build the release binary:
+   ```bash
+   cargo build --release -p kafuu-cli
+   ```
+   The compiled binary is written to `target/release/kafuucheck` (or `target/release/kafuucheck.exe` on Windows).
+
+3. Verify the workspace test suite (100% offline using local `wiremock` and `axum` listeners):
+   ```bash
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   ```
+
+---
+
+## Usage
+
+### 1. Headless CLI / CI Check (`kafuucheck check`)
+
+Run static-only call-graph and architecture inspection without a live server:
+
+```bash
+# Inspect the included ASP.NET Core sample fixture
+cargo run -p kafuu-cli -- check \
+  --workspace crates/kafuu-core/tests/fixtures/aspnet_sample \
+  --static-only
+
+# Inspect the NestJS sample fixture with JSON output
+cargo run -p kafuu-cli -- check \
+  --workspace crates/kafuu-core/tests/fixtures/nestjs_sample \
+  --static-only \
+  --format json
+```
+
+Run live readiness evaluation against a running backend and export SARIF v2.1.0:
+
+```bash
+cargo run -p kafuu-cli -- check \
+  --workspace /path/to/your-backend \
+  --base-url http://127.0.0.1:5000 \
+  --openapi openapi.json \
+  --fuzz \
+  --format sarif \
+  --output kafuucheck.sarif
+```
+
+**Exit Codes:**
+- `0`: All evaluated endpoints passed (and no warnings/architecture violations when `--fail-on-warn` is set).
+- `1`: One or more endpoints failed (or warned under `--fail-on-warn`).
+- `2`: Operational or setup error (invalid workspace, `kafuu.toml` error, invalid OpenAPI spec, unknown `--endpoint`, or unreachable `--base-url`).
+
+### 2. Local Web UI & HTTP/WebSocket Server (`kafuucheck serve`)
+
+Start the single-binary inspector server and pre-index a workspace:
+
+```bash
+cargo run -p kafuu-cli -- serve \
+  --workspace crates/kafuu-core/tests/fixtures/aspnet_sample \
+  --host 127.0.0.1 \
+  --port 7070
+```
+
+Open `http://127.0.0.1:7070` in your browser, or query the endpoints directly:
+- `GET /` — Embedded Web UI inspector
+- `GET /health` — Server health check
+- `POST /rpc` — JSON-RPC 2.0 over HTTP
+- `GET /ws` — Full-duplex JSON-RPC 2.0 over WebSocket
+
+### 3. IDE Sidecar Mode (`kafuucheck --stdio`)
+
+```bash
+cargo run -p kafuu-cli -- --stdio
+```
+
+Reads and writes LSP `Content-Length`-framed JSON-RPC 2.0 messages over `stdin`/`stdout`, with `tracing` diagnostics isolated to `stderr`.
+
+### 4. Configuration (`kafuu.toml`)
+
+Copy [`kafuu.example.toml`](./kafuu.example.toml) to `kafuu.toml` in your target repository root:
+
+```toml
+[project]
+framework = "auto" # "auto" | "aspnet-core" | "nestjs"
+
+[server]
+base_url = "http://127.0.0.1:5000"
+openapi_source = "openapi.json"
+snapshots_dir = ".kafuu/snapshots"
+
+[auth.headers]
+Authorization = "Bearer ${KAFUU_API_TOKEN:-dev-placeholder-token}"
+
+[testing]
+warmup_requests = 1
+sample_requests = 5
+enable_edge_fuzzing = false
+allow_mutating_fuzz = false
+exclude_fuzz_routes = ["/api/auth/*"]
+timeout_ms = 5000
+
+[thresholds]
+latency_pass_median_ms = 200
+latency_warn_median_ms = 500
+max_payload_kb = 256
+undocumented_fields = "warn" # "ignore" | "warn" | "fail"
+```
+
+---
+
+## Contributing & License
+
+Contributions are welcome. Before opening a pull request, ensure formatting, lints, and all tests pass:
+
+1. Fork the repository and create a feature branch (`git checkout -b feat/my-feature`).
+2. Implement your changes with unit/integration tests.
+3. Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
+4. Commit your changes and open a Pull Request.
+
+Distributed under the **MIT License**. See `LICENSE` for more information *(or `[TODO: Add LICENSE file to repository root]` if not yet added)*.
+
+---
+
+## Contact
+
+**Ayoub Al-Shouyoukh**
+
+- GitHub: `github.com/AYoob200`
+- LinkedIn: `linkedin.com/in/ayeob-alshwekh/`
+- Email: `ayoobalshwekh@gmail.com`

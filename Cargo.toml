@@ -1,0 +1,63 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kafuu-core",
+    "crates/kafuu-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.78"
+license = "MIT"
+authors = ["KafuuCheck Contributors"]
+
+[workspace.dependencies]
+# Internal
+kafuu-core = { path = "crates/kafuu-core" }
+
+# Serialization & Config
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+toml = "0.8"
+
+# Error Handling & Diagnostics
+thiserror = "1.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# Parsing, Parallel Scanning & Pattern Matching
+tree-sitter = "0.24"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-typescript = "0.23"
+ignore = "0.4"
+rayon = "1.10"
+globset = "0.4"
+regex = "1.11"
+
+# Graph & Contract Validation
+petgraph = { version = "0.6", features = ["serde-1"] }
+jsonschema = { version = "0.18", default-features = false }
+
+# Async Runtime & HTTP Probing
+tokio = { version = "1.40", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+
+# CLI, HTTP/WS Server & Single-Binary Asset Embedding (kafuu-cli ONLY)
+clap = { version = "4.5", features = ["derive", "env"] }
+axum = { version = "0.7", features = ["ws", "macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors"] }
+rust-embed = "8.5"
+mime_guess = "2.0"
+
+# Dev / Test Dependencies
+tempfile = "3.13"
+wiremock = "0.6"
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+assert_cmd = "2.0"
+predicates = "3.1"
+pretty_assertions = "1.4"

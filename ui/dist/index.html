@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KafuuCheck — Function-Level Backend Inspector</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --pass: #22c55e;
+      --warn: #eab308;
+      --fail: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    header {
+      padding: 14px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    header h1 { margin: 0; font-size: 1.05rem; }
+    .status-pill {
+      font-size: 0.85rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+    }
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border);
+      background: #162032;
+    }
+    .toolbar input {
+      flex: 1;
+      padding: 8px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+    }
+    .toolbar button, .btn {
+      padding: 8px 14px;
+      border-radius: 6px;
+      border: none;
+      background: var(--accent);
+      color: #082f49;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      min-height: 0;
+    }
+    aside {
+      border-right: 1px solid var(--border);
+      padding: 12px;
+      overflow-y: auto;
+    }
+    .endpoint-item {
+      padding: 8px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      margin-bottom: 6px;
+      border: 1px solid transparent;
+      font-size: 0.9rem;
+    }
+    .endpoint-item:hover, .endpoint-item.active {
+      background: var(--panel);
+      border-color: var(--accent);
+    }
+    .content {
+      padding: 18px 22px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .badge { font-weight: 700; text-transform: uppercase; font-size: 0.78rem; }
+    .pass { color: var(--pass); }
+    .warning { color: var(--warn); }
+    .fail { color: var(--fail); }
+    .skipped { color: var(--muted); }
+    pre {
+      background: var(--bg);
+      padding: 10px;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>KafuuCheck — Function-Level Backend Inspector</h1>
+    <div class="status-pill" id="connStatus">Connecting...</div>
+  </header>
+
+  <section class="toolbar">
+    <input id="workspacePath" type="text" placeholder="Workspace path (e.g. /path/to/repo)" />
+    <button id="indexBtn">Index Workspace</button>
+    <button id="evalBtn">Run &amp; Evaluate</button>
+  </section>
+
+  <main>
+    <aside>
+      <div style="font-size:0.8rem;color:var(--muted);margin-bottom:8px;">ENDPOINTS</div>
+      <div id="endpointList">No workspace indexed yet.</div>
+    </aside>
+    <section class="content">
+      <div class="card">
+        <h3 style="margin-top:0;">Call Graph &amp; Confidence</h3>
+        <pre id="mapOutput">Select an endpoint to inspect its FunctionMap.</pre>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">4-Pillar Readiness Scorecard</h3>
+        <pre id="evalOutput">Click "Run &amp; Evaluate" to probe the selected endpoint.</pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let rpcId = 1;
+    let selectedEndpointId = null;
+
+    async function rpcCall(method, params = {}) {
+      const res = await fetch('/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: rpcId++, method, params })
+      });
+      const payload = await res.json();
+      if (payload.error) throw new Error(payload.error.message);
+      return payload.result;
+    }
+
+    async function ping() {
+      try {
+        const info = await rpcCall('engine/ping');
+        document.getElementById('connStatus').textContent =
+          `v${info.version} | ${info.indexedFiles} files`;
+        if (info.indexedFiles > 0) {
+          await refreshEndpoints();
+        }
+      } catch (e) {
+        document.getElementById('connStatus').textContent = 'Disconnected';
+      }
+    }
+
+    async function refreshEndpoints() {
+      const endpoints = await rpcCall('map/listEndpoints');
+      const list = document.getElementById('endpointList');
+      list.innerHTML = '';
+      for (const ep of endpoints) {
+        const el = document.createElement('div');
+        el.className = 'endpoint-item';
+        el.textContent = `${ep.httpMethod} ${ep.routeTemplate} (${ep.framework})`;
+        el.onclick = async () => {
+          selectedEndpointId = ep.endpointId;
+          document.querySelectorAll('.endpoint-item').forEach(n => n.classList.remove('active'));
+          el.classList.add('active');
+          const map = await rpcCall('map/buildFunctionMap', { endpointId: ep.endpointId });
+          document.getElementById('mapOutput').textContent = JSON.stringify(map, null, 2);
+        };
+        list.appendChild(el);
+      }
+    }
+
+    document.getElementById('indexBtn').onclick = async () => {
+      const workspacePath = document.getElementById('workspacePath').value.trim();
+      if (!workspacePath) return;
+      await rpcCall('workspace/index', { workspacePath });
+      await ping();
+      await refreshEndpoints();
+    };
+
+    document.getElementById('evalBtn').onclick = async () => {
+      if (!selectedEndpointId) return;
+      try {
+        const scorecard = await rpcCall('test/evaluate', { endpointId: selectedEndpointId });
+        document.getElementById('evalOutput').textContent = JSON.stringify(scorecard, null, 2);
+      } catch (e) {
+        document.getElementById('evalOutput').textContent = `Error: ${e.message}`;
+      }
+    };
+
+    ping();
+  </script>
+</body>
+</html>

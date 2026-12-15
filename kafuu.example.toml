@@ -1,0 +1,41 @@
+# KafuuCheck Configuration Template
+
+[project]
+# Supported values: "auto", "aspnet-core", "nestjs"
+framework = "auto"
+
+[server]
+base_url = "http://127.0.0.1:5000"
+# Optional local file path or URL to an OpenAPI 3.0/3.1 JSON or YAML spec
+openapi_source = "openapi.json"
+snapshots_dir = ".kafuu/snapshots"
+
+[auth.headers]
+Authorization = "Bearer ${KAFUU_API_TOKEN:-dev-placeholder-token}"
+
+[fixtures.params]
+id = "1"
+
+[testing]
+warmup_requests = 1
+sample_requests = 5
+enable_edge_fuzzing = false
+allow_mutating_fuzz = false
+exclude_fuzz_routes = ["/api/auth/*"]
+timeout_ms = 5000
+
+[thresholds]
+latency_pass_median_ms = 200
+latency_warn_median_ms = 500
+max_payload_kb = 256
+# Supported values: "ignore", "warn", "fail"
+undocumented_fields = "warn"
+
+[architecture.rules]
+enabled = false
+forbid_calls = [
+    { from = "entry", to = "dataAccess" },
+]
+
+[architecture.role_overrides]
+"**/Repositories/**" = "dataAccess"
