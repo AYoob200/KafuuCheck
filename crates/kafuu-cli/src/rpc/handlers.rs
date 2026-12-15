@@ -2,16 +2,22 @@ use crate::rpc::protocol::{
     RpcId, RpcRequest, RpcResponse, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
     METHOD_NOT_FOUND, PARSE_ERROR,
 };
+use kafuu_core::model::{HttpExecutionResult, InteractiveRequest};
 use kafuu_core::tester::fixtures::RequestOverrides;
 use kafuu_core::{KafuuError, WorkspaceEngine};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use tokio::sync::RwLock;
+
+const MAX_HISTORY_ENTRIES: usize = 50;
 
 #[derive(Debug, Default)]
 pub struct SessionState {
     pub engine: Option<WorkspaceEngine>,
+    pub history: VecDeque<HttpExecutionResult>,
+    pub next_execution_id: u64,
 }
 
 #[derive(Debug, Default)]
@@ -69,6 +75,43 @@ struct EvaluateEndpointParams {
     request_overrides: Option<RequestOverrides>,
     #[serde(default)]
     include_edge_fuzz: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EndpointIdParams {
+    endpoint_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportOpenApiParams {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpHistoryParams {
+    #[serde(default)]
+    endpoint_id: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+fn default_context_lines() -> usize {
+    12
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceSnippetParams {
+    file_path: String,
+    line: usize,
+    #[serde(default = "default_context_lines")]
+    context_lines: usize,
 }
 
 impl RpcSession {
@@ -336,6 +379,198 @@ impl RpcSession {
                             Err(err) => RpcResponse::from_kafuu_error(id, err),
                         }
                     }
+                }
+            }
+            "swagger/getEndpointSpec" => {
+                let params: EndpointIdParams = match serde_json::from_value(request.params) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return serde_json::to_string(&RpcResponse::error(
+                            id,
+                            INVALID_PARAMS,
+                            format!("invalid swagger/getEndpointSpec params: {e}"),
+                        ))
+                        .ok();
+                    }
+                };
+                let engine_opt = {
+                    let guard = self.state.read().await;
+                    guard.engine.clone()
+                };
+                match engine_opt {
+                    None => RpcResponse::from_kafuu_error(id, KafuuError::WorkspaceNotIndexed),
+                    Some(engine) => match engine.get_swagger_spec(&params.endpoint_id).await {
+                        Ok(spec) => match serde_json::to_value(spec) {
+                            Ok(val) => RpcResponse::success(id, val),
+                            Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
+                        },
+                        Err(err) => RpcResponse::from_kafuu_error(id, err),
+                    },
+                }
+            }
+            "swagger/listSchemas" => {
+                let guard = self.state.read().await;
+                match &guard.engine {
+                    None => RpcResponse::from_kafuu_error(id, KafuuError::WorkspaceNotIndexed),
+                    Some(engine) => match serde_json::to_value(engine.list_dto_schemas()) {
+                        Ok(val) => RpcResponse::success(id, val),
+                        Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
+                    },
+                }
+            }
+            "contract/exportOpenApi" => {
+                let params: ExportOpenApiParams = if request.params.is_null() {
+                    ExportOpenApiParams {
+                        title: None,
+                        version: None,
+                    }
+                } else {
+                    match serde_json::from_value(request.params) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return serde_json::to_string(&RpcResponse::error(
+                                id,
+                                INVALID_PARAMS,
+                                format!("invalid contract/exportOpenApi params: {e}"),
+                            ))
+                            .ok();
+                        }
+                    }
+                };
+                let guard = self.state.read().await;
+                match &guard.engine {
+                    None => RpcResponse::from_kafuu_error(id, KafuuError::WorkspaceNotIndexed),
+                    Some(engine) => RpcResponse::success(
+                        id,
+                        engine
+                            .export_openapi_31(params.title.as_deref(), params.version.as_deref()),
+                    ),
+                }
+            }
+            "http/execute" => {
+                let req: InteractiveRequest = match serde_json::from_value(request.params) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return serde_json::to_string(&RpcResponse::error(
+                            id,
+                            INVALID_PARAMS,
+                            format!("invalid http/execute params: {e}"),
+                        ))
+                        .ok();
+                    }
+                };
+                let (engine_opt, exec_id) = {
+                    let mut guard = self.state.write().await;
+                    guard.next_execution_id += 1;
+                    let eid = guard.next_execution_id;
+                    (guard.engine.clone(), eid)
+                };
+                match engine_opt {
+                    None => RpcResponse::from_kafuu_error(id, KafuuError::WorkspaceNotIndexed),
+                    Some(engine) => match engine.execute_interactive(exec_id, &req).await {
+                        Ok(result) => {
+                            {
+                                let mut guard = self.state.write().await;
+                                guard.history.push_front(result.clone());
+                                while guard.history.len() > MAX_HISTORY_ENTRIES {
+                                    guard.history.pop_back();
+                                }
+                            }
+                            match serde_json::to_value(result) {
+                                Ok(val) => RpcResponse::success(id, val),
+                                Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
+                            }
+                        }
+                        Err(err) => RpcResponse::from_kafuu_error(id, err),
+                    },
+                }
+            }
+            "http/history" => {
+                let params: HttpHistoryParams = if request.params.is_null() {
+                    HttpHistoryParams {
+                        endpoint_id: None,
+                        limit: None,
+                    }
+                } else {
+                    match serde_json::from_value(request.params) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return serde_json::to_string(&RpcResponse::error(
+                                id,
+                                INVALID_PARAMS,
+                                format!("invalid http/history params: {e}"),
+                            ))
+                            .ok();
+                        }
+                    }
+                };
+                let guard = self.state.read().await;
+                let limit = params.limit.unwrap_or(MAX_HISTORY_ENTRIES);
+                let items: Vec<HttpExecutionResult> = guard
+                    .history
+                    .iter()
+                    .filter(|h| match params.endpoint_id.as_deref() {
+                        None => true,
+                        Some(eid) => h.endpoint_id == eid,
+                    })
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                match serde_json::to_value(items) {
+                    Ok(val) => RpcResponse::success(id, val),
+                    Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
+                }
+            }
+            "flow/getDataFlow" => {
+                let params: EndpointIdParams = match serde_json::from_value(request.params) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return serde_json::to_string(&RpcResponse::error(
+                            id,
+                            INVALID_PARAMS,
+                            format!("invalid flow/getDataFlow params: {e}"),
+                        ))
+                        .ok();
+                    }
+                };
+                let guard = self.state.read().await;
+                match &guard.engine {
+                    None => RpcResponse::from_kafuu_error(id, KafuuError::WorkspaceNotIndexed),
+                    Some(engine) => match engine.build_function_map(&params.endpoint_id) {
+                        Ok(map) => match serde_json::to_value(map) {
+                            Ok(val) => RpcResponse::success(id, val),
+                            Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
+                        },
+                        Err(err) => RpcResponse::from_kafuu_error(id, err),
+                    },
+                }
+            }
+            "source/getSnippet" => {
+                let params: SourceSnippetParams = match serde_json::from_value(request.params) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return serde_json::to_string(&RpcResponse::error(
+                            id,
+                            INVALID_PARAMS,
+                            format!("invalid source/getSnippet params: {e}"),
+                        ))
+                        .ok();
+                    }
+                };
+                let guard = self.state.read().await;
+                match &guard.engine {
+                    None => RpcResponse::from_kafuu_error(id, KafuuError::WorkspaceNotIndexed),
+                    Some(engine) => match engine.get_source_snippet(
+                        &params.file_path,
+                        params.line,
+                        params.context_lines,
+                    ) {
+                        Ok(snippet) => match serde_json::to_value(snippet) {
+                            Ok(val) => RpcResponse::success(id, val),
+                            Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
+                        },
+                        Err(err) => RpcResponse::from_kafuu_error(id, err),
+                    },
                 }
             }
             unknown => RpcResponse::error(

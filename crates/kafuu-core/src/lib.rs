@@ -12,6 +12,8 @@ pub mod tester;
 pub use error::{KafuuError, KafuuResult};
 
 use config::KafuuConfig;
+use contract::openapi::export_openapi_31;
+use contract::schema_synth::DtoSchemaIndex;
 use contract::snapshot::save_snapshot;
 use contract::ContractResolver;
 use evaluator::arch_lint::lint_architecture;
@@ -20,15 +22,19 @@ use evaluator::rules::compute_readiness_scorecard;
 use indexer::graph_builder::WorkspaceGraph;
 use indexer::symbol_table::SymbolTable;
 use model::{
-    ArchViolation, EndpointMeta, ExpectedContract, FunctionMap, ProbeMetrics, ReadinessScorecard,
+    ArchViolation, DtoSchema, EndpointMeta, EndpointSwaggerSpec, ExpectedContract, FunctionMap,
+    HttpExecutionResult, InteractiveRequest, ProbeMetrics, ReadinessScorecard, RequestEcho,
+    SourceLine, SourceSnippet,
 };
 use parser::ParserRegistry;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use tester::curl_builder::build_curl_command;
 use tester::edge_cases::{check_fuzz_eligibility, run_edge_case_probes};
 use tester::fixtures::{prepare_request, RequestOverrides};
 use tester::http_runner::HttpRunner;
+use tester::interactive::execute_interactive_request;
 
 /// Normalizes `full_path` relative to `workspace_root` using forward slashes (`/`)
 /// regardless of host operating system (Windows `\` vs POSIX `/`).
@@ -61,6 +67,7 @@ pub struct WorkspaceEngine {
     config: KafuuConfig,
     symbol_table: SymbolTable,
     graph: WorkspaceGraph,
+    dto_index: DtoSchemaIndex,
 }
 
 impl WorkspaceEngine {
@@ -74,7 +81,11 @@ impl WorkspaceEngine {
         let config = KafuuConfig::load_for_workspace(&workspace_root, explicit_config.as_deref())?;
         let registry = ParserRegistry::with_defaults()?;
         let files = registry.parse_workspace(&workspace_root, &config.project.framework)?;
-        let symbol_table = SymbolTable::build(files, &config)?;
+        let dto_index = DtoSchemaIndex::from_extracted_files(&files);
+        let mut symbol_table = SymbolTable::build(files, &config)?;
+        for ep in &mut symbol_table.endpoints {
+            dto_index.enrich_endpoint_schemas(ep);
+        }
         let graph = WorkspaceGraph::build(&symbol_table);
 
         let summary = IndexSummary {
@@ -90,6 +101,7 @@ impl WorkspaceEngine {
                 config,
                 symbol_table,
                 graph,
+                dto_index,
             },
             summary,
         ))
@@ -111,10 +123,11 @@ impl WorkspaceEngine {
             })
     }
 
-    /// Builds the reachable `FunctionMap` for a single endpoint.
+    /// Builds the reachable `FunctionMap` (with cross-function `DataFlowGraph`) for a single endpoint.
     pub fn build_function_map(&self, endpoint_id: &str) -> KafuuResult<FunctionMap> {
         let endpoint = self.get_endpoint(endpoint_id)?;
-        self.graph.build_function_map(endpoint)
+        self.graph
+            .extract_function_map_with_dataflow(endpoint, &self.symbol_table)
     }
 
     /// Returns all endpoints transitively affected by an edit at `(file_path, line)`.
@@ -163,14 +176,192 @@ impl WorkspaceEngine {
         self.config.server.base_url = base_url;
     }
 
-    /// Resolves the `ExpectedContract` for `endpoint_id` (OpenAPI priority over snapshots).
+    /// Resolves the `ExpectedContract` for `endpoint_id` (OpenAPI > Snapshot > CodeInference).
     pub async fn resolve_contract(
         &self,
         endpoint_id: &str,
     ) -> KafuuResult<Option<ExpectedContract>> {
         let _ = self.get_endpoint(endpoint_id)?;
-        let resolver = ContractResolver::load(&self.workspace_root, &self.config).await?;
+        let mut resolver = ContractResolver::load(&self.workspace_root, &self.config).await?;
+        resolver.register_code_inferred(&self.symbol_table.endpoints, &self.dto_index);
         resolver.resolve_contract(&self.workspace_root, endpoint_id)
+    }
+
+    /// Returns all extracted DTO, record, interface, and enum schemas sorted by name.
+    pub fn list_dto_schemas(&self) -> Vec<DtoSchema> {
+        let mut schemas: Vec<DtoSchema> = self.dto_index.all_schemas().cloned().collect();
+        schemas.sort_by(|a, b| a.name.cmp(&b.name));
+        schemas
+    }
+
+    /// Returns the complete Swagger-ready specification for a single endpoint.
+    pub async fn get_swagger_spec(&self, endpoint_id: &str) -> KafuuResult<EndpointSwaggerSpec> {
+        let mut endpoint = self.get_endpoint(endpoint_id)?.clone();
+        let mut resolver = ContractResolver::load(&self.workspace_root, &self.config).await?;
+        resolver.register_code_inferred(&self.symbol_table.endpoints, &self.dto_index);
+        resolver.enrich_endpoints(std::slice::from_mut(&mut endpoint), &self.dto_index);
+
+        let request_schema = endpoint
+            .request_body
+            .as_ref()
+            .and_then(|rb| rb.json_schema.clone());
+        let sample_request_body = endpoint
+            .request_body
+            .as_ref()
+            .and_then(|rb| rb.sample_json.clone());
+
+        let expected_contract = resolver.resolve_contract(&self.workspace_root, endpoint_id)?;
+        let sample_response_body = expected_contract
+            .as_ref()
+            .map(|c| self.dto_index.generate_sample_json(&c.json_schema));
+
+        let base = self.config.server.base_url.trim_end_matches('/');
+        let path = endpoint.route_template.trim_start_matches('/');
+        let default_echo = RequestEcho {
+            method: endpoint.http_method,
+            final_url: format!("{base}/{path}"),
+            headers: self.config.auth.headers.clone(),
+            body_preview: sample_request_body
+                .as_ref()
+                .map(|v| serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())),
+        };
+        let default_curl = build_curl_command(&default_echo, true);
+
+        Ok(EndpointSwaggerSpec {
+            endpoint,
+            request_schema,
+            sample_request_body,
+            expected_contract,
+            sample_response_body,
+            default_curl,
+        })
+    }
+
+    /// Exports all discovered endpoints and DTO schemas as an OpenAPI 3.1.0 JSON document.
+    pub fn export_openapi_31(
+        &self,
+        title: Option<&str>,
+        version: Option<&str>,
+    ) -> serde_json::Value {
+        export_openapi_31(
+            title.unwrap_or("KafuuCheck API"),
+            version.unwrap_or("1.0.0"),
+            Some(&self.config.server.base_url),
+            &self.symbol_table.endpoints,
+            &self.dto_index,
+        )
+    }
+
+    /// Executes a single-shot interactive Swagger HTTP request with contract diffing and live flow trace.
+    pub async fn execute_interactive(
+        &self,
+        execution_id: u64,
+        req: &InteractiveRequest,
+    ) -> KafuuResult<HttpExecutionResult> {
+        let endpoint = self.get_endpoint(&req.endpoint_id)?;
+        let mut resolver = ContractResolver::load(&self.workspace_root, &self.config).await?;
+        resolver.register_code_inferred(&self.symbol_table.endpoints, &self.dto_index);
+        let contract = resolver.resolve_contract(&self.workspace_root, &req.endpoint_id)?;
+        let map = if req.trace_data_flow {
+            Some(self.build_function_map(&req.endpoint_id)?)
+        } else {
+            None
+        };
+
+        execute_interactive_request(
+            execution_id,
+            req,
+            endpoint,
+            &self.config.server.base_url,
+            self.config.testing.timeout_ms,
+            &self.config.auth.headers,
+            contract.as_ref(),
+            map.as_ref(),
+        )
+        .await
+    }
+
+    /// Reads a path-jailed source code snippet around `target_line` within the indexed workspace.
+    pub fn get_source_snippet(
+        &self,
+        file_path: &str,
+        target_line: usize,
+        context_lines: usize,
+    ) -> KafuuResult<SourceSnippet> {
+        let rel = file_path.replace('\\', "/");
+        if rel.starts_with('/') || rel.contains("..") {
+            return Err(KafuuError::SecurityViolation(format!(
+                "invalid relative workspace path '{file_path}'"
+            )));
+        }
+
+        let file_name = Path::new(&rel)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if file_name == ".env"
+            || file_name.starts_with(".env.")
+            || file_name.ends_with(".pem")
+            || file_name.ends_with(".key")
+            || file_name.ends_with(".pfx")
+            || file_name.ends_with(".p12")
+            || file_name.starts_with("id_rsa")
+        {
+            return Err(KafuuError::SecurityViolation(format!(
+                "access to sensitive file '{file_path}' is forbidden"
+            )));
+        }
+
+        let canonical_root = std::fs::canonicalize(&self.workspace_root).map_err(|e| {
+            KafuuError::SecurityViolation(format!("cannot canonicalize workspace root: {e}"))
+        })?;
+        let joined = self.workspace_root.join(Path::new(&rel));
+        let canonical_target = std::fs::canonicalize(&joined).map_err(|e| {
+            KafuuError::SecurityViolation(format!("cannot access '{file_path}': {e}"))
+        })?;
+        if !canonical_target.starts_with(&canonical_root) {
+            return Err(KafuuError::SecurityViolation(format!(
+                "path '{file_path}' escapes workspace root"
+            )));
+        }
+
+        let content = std::fs::read_to_string(&canonical_target)
+            .map_err(|e| KafuuError::InvalidInput(format!("failed to read '{file_path}': {e}")))?;
+        let all_lines: Vec<&str> = content.lines().collect();
+        let total = all_lines.len();
+        let clamped_target = target_line.max(1).min(total.max(1));
+        let start_line = clamped_target.saturating_sub(context_lines).max(1);
+        let end_line = (clamped_target + context_lines).min(total.max(1));
+
+        let lines = if total == 0 {
+            Vec::new()
+        } else {
+            (start_line..=end_line)
+                .map(|ln| SourceLine {
+                    line_number: ln,
+                    text: all_lines.get(ln - 1).copied().unwrap_or("").to_string(),
+                    is_target: ln == clamped_target,
+                })
+                .collect()
+        };
+
+        let language = match Path::new(&rel).extension().and_then(|e| e.to_str()) {
+            Some("cs") => "csharp",
+            Some("ts" | "tsx") => "typescript",
+            Some("js" | "jsx") => "javascript",
+            _ => "text",
+        }
+        .to_string();
+
+        Ok(SourceSnippet {
+            file_path: rel,
+            language,
+            target_line: clamped_target,
+            start_line,
+            end_line,
+            lines,
+        })
     }
 
     /// Infers a JSON Schema from `response_body` and saves it as a baseline snapshot.
