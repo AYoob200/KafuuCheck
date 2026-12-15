@@ -1,7 +1,6 @@
 <div align="center">
 
-<!-- [TODO: Insert UI screenshot or demo GIF of `kafuucheck serve` / CLI output] -->
-![KafuuCheck Banner](https://via.placeholder.com/900x360.png?text=KafuuCheck+%E2%80%94+Backend+Inspector+%26+Readiness+Evaluator)
+<img src="assets/logo.png" alt="KafuuCheck Logo" width="140" />
 
 # KafuuCheck
 

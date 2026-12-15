@@ -179,7 +179,13 @@ async fn embedded_v2_studio_assets_are_served() {
 
     let base_url = format!("http://{addr}");
     let client = reqwest::Client::new();
-    for asset in ["/styles.css", "/app.js", "/console.js", "/dataflow.js"] {
+    for asset in [
+        "/styles.css",
+        "/app.js",
+        "/console.js",
+        "/dataflow.js",
+        "/logo.png",
+    ] {
         let resp = client
             .get(format!("{base_url}{asset}"))
             .send()

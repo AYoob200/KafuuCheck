@@ -9,10 +9,20 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
+const CLI_LOGO: &str = r#"
+    /\
+   /  \    KafuuCheck — Zero-Injection API & Data-Flow Studio
+  | o  |   Windows (DOS) / macOS / Linux
+  |o  *|
+   \  /
+    \/
+"#;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "kafuu",
     version,
+    before_help = CLI_LOGO,
     about = "KafuuCheck multi-context backend inspector and readiness evaluator"
 )]
 struct Cli {
@@ -112,6 +122,7 @@ async fn main() -> ExitCode {
             config,
             no_open,
         }) => {
+            eprintln!("{CLI_LOGO}");
             if let Err(err) =
                 rpc::server::run_serve_command(&host, port, Some(workspace), config, !no_open).await
             {
