@@ -79,7 +79,7 @@ fn stdio_rpc_handles_ping_unknown_method_and_parse_error_with_pure_stdout() {
     assert_eq!(frames.len(), 3);
 
     assert_eq!(frames[0]["id"], 1);
-    assert_eq!(frames[0]["result"]["version"], "0.1.0");
+    assert_eq!(frames[0]["result"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(frames[0]["result"]["indexedFiles"], 0);
 
     assert_eq!(frames[1]["id"], 2);

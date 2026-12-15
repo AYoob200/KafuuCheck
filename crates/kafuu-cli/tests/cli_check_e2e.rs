@@ -209,3 +209,63 @@ fn check_unreachable_server_returns_exit_code_2() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn check_show_calls_and_show_flow_and_openapi_export_cli() {
+    let bin = env!("CARGO_BIN_EXE_kafuu");
+    let aspnet_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("kafuu-core")
+        .join("tests")
+        .join("fixtures")
+        .join("aspnet_sample");
+
+    let check_out = Command::new(bin)
+        .args([
+            "check",
+            "--workspace",
+            aspnet_fixture.to_str().unwrap(),
+            "--static-only",
+            "--show-calls",
+            "--show-flow",
+        ])
+        .output()
+        .expect("run kafuu check --show-calls --show-flow");
+    assert!(
+        check_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&check_out.stdout);
+    assert!(stdout.contains("CALL TREE POST:/api/orders"));
+    assert!(stdout.contains("OrderService::CreateOrderAsync"));
+    assert!(stdout.contains("flow:"));
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out_file = tmp.path().join("openapi.json");
+    let openapi_out = Command::new(bin)
+        .args([
+            "openapi",
+            "--workspace",
+            aspnet_fixture.to_str().unwrap(),
+            "--title",
+            "Sample API",
+            "--spec-version",
+            "2.0.0",
+            "--out",
+            out_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run kafuu openapi");
+    assert!(
+        openapi_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&openapi_out.stderr)
+    );
+    let raw = std::fs::read_to_string(&out_file).expect("read openapi.json");
+    let spec: Value = serde_json::from_str(&raw).expect("parse openapi.json");
+    assert_eq!(spec["openapi"], "3.1.0");
+    assert_eq!(spec["info"]["title"], "Sample API");
+    assert_eq!(spec["info"]["version"], "2.0.0");
+    assert!(spec["paths"]["/api/orders"]["post"].is_object());
+}

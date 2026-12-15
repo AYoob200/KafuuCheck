@@ -90,9 +90,19 @@ KafuuCheck/
 
 ## Usage
 
-### 1. Headless CLI / CI Check (`kafuucheck check`)
+### 1. Headless CLI / CI Check (`kafuu check`)
 
-Run static-only call-graph and architecture inspection without a live server:
+Run static-only call-graph, data-flow, and architecture inspection without a live server:
+
+```bash
+# Inspect the included ASP.NET Core sample fixture with call-tree & data-flow lineage
+kafuu check --workspace crates/kafuu-core/tests/fixtures/aspnet_sample --static-only --show-calls --show-flow
+
+# Export a code-inferred OpenAPI 3.1.0 specification directly from source code
+kafuu openapi --workspace crates/kafuu-core/tests/fixtures/aspnet_sample --out openapi.json
+```
+
+Original check command:
 
 ```bash
 # Inspect the included ASP.NET Core sample fixture
