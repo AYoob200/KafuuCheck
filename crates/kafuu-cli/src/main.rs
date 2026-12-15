@@ -1,5 +1,7 @@
 use clap::{Parser, Subcommand};
-use kafuu_cli::check_cmd::{run_check_command, CheckOptions, OutputFormat};
+use kafuu_cli::check_cmd::{
+    run_check_command, run_openapi_command, CheckOptions, OpenapiOptions, OutputFormat,
+};
 use kafuu_cli::rpc;
 use kafuu_cli::rpc::handlers::RpcSession;
 use std::path::PathBuf;
@@ -61,6 +63,25 @@ enum Commands {
         static_only: bool,
         #[arg(long)]
         fail_on_warn: bool,
+        /// Print ASCII call-tree per endpoint (table format)
+        #[arg(long)]
+        show_calls: bool,
+        /// Print cross-function data-flow lineage per endpoint (table format)
+        #[arg(long)]
+        show_flow: bool,
+    },
+    /// Export code-inferred OpenAPI 3.1.0 specification from workspace source code
+    Openapi {
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        spec_version: Option<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -110,6 +131,8 @@ async fn main() -> ExitCode {
             fuzz,
             static_only,
             fail_on_warn,
+            show_calls,
+            show_flow,
         }) => {
             run_check_command(CheckOptions {
                 workspace,
@@ -122,9 +145,24 @@ async fn main() -> ExitCode {
                 fuzz,
                 static_only,
                 fail_on_warn,
+                show_calls,
+                show_flow,
             })
             .await
         }
+        Some(Commands::Openapi {
+            workspace,
+            config,
+            title,
+            spec_version,
+            out,
+        }) => run_openapi_command(OpenapiOptions {
+            workspace,
+            config,
+            title,
+            version: spec_version,
+            out,
+        }),
         None => {
             tracing::info!("no mode specified; use --stdio, serve, or check (see --help)");
             ExitCode::SUCCESS

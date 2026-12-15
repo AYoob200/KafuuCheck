@@ -1,13 +1,36 @@
 //! OpenAPI 3.0.x & 3.1.x JSON/YAML importer with cycle-safe `$ref` and `nullable` normalization.
 
+use crate::contract::schema_synth::DtoSchemaIndex;
 use crate::error::{KafuuError, KafuuResult};
 use crate::indexer::route_norm::normalize_openapi_path;
-use crate::model::{ContractSource, EndpointMeta, ExpectedContract, HttpMethod};
+use crate::model::{
+    ContractSource, EndpointMeta, EndpointParameter, ExpectedContract, HttpMethod, ParamLocation,
+    RequestBodyMeta,
+};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
+
+/// Parsed OpenAPI operation metadata for an endpoint.
+#[derive(Debug, Clone)]
+pub struct OpenApiEndpointOperation {
+    /// Primary OpenAPI tag, if any.
+    pub tag: Option<String>,
+    /// Operation summary.
+    pub summary: Option<String>,
+    /// Operation description.
+    pub description: Option<String>,
+    /// Deprecation flag.
+    pub deprecated: bool,
+    /// Auth requirement flag.
+    pub requires_auth: bool,
+    /// Typed HTTP parameters.
+    pub parameters: Vec<EndpointParameter>,
+    /// Request body metadata.
+    pub request_body: Option<RequestBodyMeta>,
+}
 
 /// Indexed catalog of expected response contracts parsed from an OpenAPI 3.x document.
 #[derive(Debug, Clone)]
@@ -15,6 +38,7 @@ pub struct OpenApiCatalog {
     /// Original source path or URL.
     pub source: String,
     contracts: HashMap<String, ExpectedContract>,
+    operations: HashMap<String, OpenApiEndpointOperation>,
 }
 
 impl OpenApiCatalog {
@@ -89,16 +113,69 @@ impl OpenApiCatalog {
         };
 
         let mut contracts = HashMap::new();
+        let mut operations = HashMap::new();
         for (raw_path, path_item) in paths_obj {
             let Some(ops) = path_item.as_object() else {
                 continue;
             };
             let canonical_route = normalize_openapi_path(raw_path).canonical_route;
+            let path_params = parse_openapi_parameters(ops.get("parameters"), &root_doc);
 
             for (method_key, op_val) in ops {
                 let Ok(http_method) = HttpMethod::from_str(method_key) else {
                     continue;
                 };
+                let endpoint_id = EndpointMeta::build_endpoint_id(http_method, &canonical_route);
+
+                let mut params = path_params.clone();
+                for op_p in parse_openapi_parameters(op_val.get("parameters"), &root_doc) {
+                    if let Some(existing) = params
+                        .iter_mut()
+                        .find(|p| p.name == op_p.name && p.location == op_p.location)
+                    {
+                        *existing = op_p;
+                    } else {
+                        params.push(op_p);
+                    }
+                }
+
+                let request_body = parse_openapi_request_body(op_val.get("requestBody"), &root_doc);
+                let tag = op_val
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let summary = op_val
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let description = op_val
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let deprecated = op_val
+                    .get("deprecated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let requires_auth = op_val
+                    .get("security")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+
+                operations.insert(
+                    endpoint_id.clone(),
+                    OpenApiEndpointOperation {
+                        tag,
+                        summary,
+                        description,
+                        deprecated,
+                        requires_auth,
+                        parameters: params,
+                        request_body,
+                    },
+                );
+
                 let Some(responses) = op_val.get("responses").and_then(Value::as_object) else {
                     continue;
                 };
@@ -106,8 +183,6 @@ impl OpenApiCatalog {
                 if let Some((status_code, schema)) =
                     select_primary_response_schema(responses, &root_doc)
                 {
-                    let endpoint_id =
-                        EndpointMeta::build_endpoint_id(http_method, &canonical_route);
                     contracts.insert(
                         endpoint_id.clone(),
                         ExpectedContract {
@@ -126,12 +201,59 @@ impl OpenApiCatalog {
         Ok(Self {
             source: source.to_string(),
             contracts,
+            operations,
         })
     }
 
     /// Looks up the expected contract for `endpoint_id`.
     pub fn get(&self, endpoint_id: &str) -> Option<&ExpectedContract> {
         self.contracts.get(endpoint_id)
+    }
+
+    /// Looks up parsed OpenAPI operation metadata for `endpoint_id`.
+    pub fn get_operation(&self, endpoint_id: &str) -> Option<&OpenApiEndpointOperation> {
+        self.operations.get(endpoint_id)
+    }
+
+    /// Merges parsed OpenAPI metadata into an existing `EndpointMeta` when present.
+    pub fn merge_into_endpoint(&self, endpoint: &mut EndpointMeta) {
+        if let Some(op) = self.operations.get(&endpoint.endpoint_id) {
+            if let Some(ref tag) = op.tag {
+                endpoint.tag = tag.clone();
+            }
+            if endpoint.summary.is_none() {
+                endpoint.summary = op.summary.clone();
+            }
+            if endpoint.description.is_none() {
+                endpoint.description = op.description.clone();
+            }
+            endpoint.deprecated = endpoint.deprecated || op.deprecated;
+            endpoint.requires_auth = endpoint.requires_auth || op.requires_auth;
+            if endpoint.parameters.is_empty() && !op.parameters.is_empty() {
+                endpoint.parameters = op.parameters.clone();
+            }
+            if endpoint.request_body.is_none() && op.request_body.is_some() {
+                endpoint.request_body = op.request_body.clone();
+            }
+        }
+    }
+
+    /// Probes common live Swagger/OpenAPI endpoints on `base_url` with a short timeout.
+    pub async fn try_discover_live(base_url: &str, timeout_ms: u64) -> Option<Self> {
+        let base = base_url.trim_end_matches('/');
+        let candidates = [
+            "/swagger/v1/swagger.json",
+            "/openapi.json",
+            "/api-docs-json",
+            "/v3/api-docs",
+        ];
+        for path in candidates {
+            let url = format!("{base}{path}");
+            if let Ok(catalog) = Self::load_from_source(Path::new("."), &url, timeout_ms).await {
+                return Some(catalog);
+            }
+        }
+        None
     }
 }
 
@@ -310,4 +432,242 @@ fn lookup_json_pointer<'a>(root: &'a Value, ref_str: &str) -> Option<&'a Value> 
         current = current.get(&token)?;
     }
     Some(current)
+}
+
+fn parse_openapi_parameters(
+    params_val: Option<&Value>,
+    root_doc: &Value,
+) -> Vec<EndpointParameter> {
+    let Some(arr) = params_val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let resolved = if let Some(ref_str) = item.get("$ref").and_then(Value::as_str) {
+            lookup_json_pointer(root_doc, ref_str).unwrap_or(item)
+        } else {
+            item
+        };
+        let Some(name) = resolved.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let location = match resolved.get("in").and_then(Value::as_str) {
+            Some("path") => ParamLocation::Path,
+            Some("header") => ParamLocation::Header,
+            Some("cookie") => ParamLocation::Cookie,
+            _ => ParamLocation::Query,
+        };
+        let required = resolved
+            .get("required")
+            .and_then(Value::as_bool)
+            .unwrap_or(location == ParamLocation::Path);
+        let type_name = resolved
+            .get("schema")
+            .and_then(|s| s.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("string")
+            .to_string();
+        let default_value = resolved
+            .get("schema")
+            .and_then(|s| s.get("default"))
+            .map(|v| v.to_string());
+        let description = resolved
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        out.push(EndpointParameter {
+            name: name.to_string(),
+            code_param_name: name.to_string(),
+            location,
+            type_name,
+            required,
+            default_value,
+            description,
+            constraints: Vec::new(),
+        });
+    }
+    out
+}
+
+fn parse_openapi_request_body(rb_val: Option<&Value>, root_doc: &Value) -> Option<RequestBodyMeta> {
+    let rb = rb_val?;
+    let resolved = if let Some(ref_str) = rb.get("$ref").and_then(Value::as_str) {
+        lookup_json_pointer(root_doc, ref_str).unwrap_or(rb)
+    } else {
+        rb
+    };
+    let required = resolved
+        .get("required")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let content = resolved.get("content")?.as_object()?;
+    let (content_type, media) = if let Some(m) = content.get("application/json") {
+        ("application/json".to_string(), m)
+    } else if let Some((k, v)) = content.iter().next() {
+        (k.clone(), v)
+    } else {
+        return None;
+    };
+
+    let schema_node = media.get("schema")?;
+    let dto_type_name = schema_node
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.rsplit('/').next())
+        .map(str::to_string);
+    let mut active_refs = HashSet::new();
+    let json_schema = resolve_and_normalize_schema(schema_node, root_doc, &mut active_refs);
+    let sample_json = DtoSchemaIndex::default().generate_sample_json(&json_schema);
+
+    Some(RequestBodyMeta {
+        content_type,
+        dto_type_name,
+        code_param_name: None,
+        required,
+        json_schema: Some(json_schema),
+        sample_json: Some(sample_json),
+    })
+}
+
+/// Exports code-inferred & merged endpoint metadata and DTO schemas as an OpenAPI 3.1.0 JSON document.
+pub fn export_openapi_31(
+    title: &str,
+    version: &str,
+    server_url: Option<&str>,
+    endpoints: &[EndpointMeta],
+    dto_index: &DtoSchemaIndex,
+) -> Value {
+    let mut paths = Map::new();
+    for ep in endpoints {
+        let path_key = if ep.route_template.starts_with('/') {
+            ep.route_template.clone()
+        } else {
+            format!("/{}", ep.route_template)
+        };
+        let path_entry = paths
+            .entry(path_key)
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Some(path_obj) = path_entry.as_object_mut() else {
+            continue;
+        };
+
+        let mut op = Map::new();
+        let tag = if ep.tag.is_empty() {
+            "Default".to_string()
+        } else {
+            ep.tag.clone()
+        };
+        op.insert("tags".to_string(), json!([tag]));
+        if let Some(ref summary) = ep.summary {
+            op.insert("summary".to_string(), Value::String(summary.clone()));
+        }
+        if let Some(ref desc) = ep.description {
+            op.insert("description".to_string(), Value::String(desc.clone()));
+        }
+        if ep.deprecated {
+            op.insert("deprecated".to_string(), Value::Bool(true));
+        }
+        if ep.requires_auth {
+            op.insert("security".to_string(), json!([{ "bearerAuth": [] }]));
+        }
+
+        if !ep.parameters.is_empty() {
+            let params_json: Vec<Value> = ep
+                .parameters
+                .iter()
+                .map(|p| {
+                    let in_str = match p.location {
+                        ParamLocation::Path => "path",
+                        ParamLocation::Query => "query",
+                        ParamLocation::Header => "header",
+                        ParamLocation::Cookie => "cookie",
+                    };
+                    let mut p_obj = Map::new();
+                    p_obj.insert("name".to_string(), Value::String(p.name.clone()));
+                    p_obj.insert("in".to_string(), Value::String(in_str.to_string()));
+                    p_obj.insert("required".to_string(), Value::Bool(p.required));
+                    p_obj.insert(
+                        "schema".to_string(),
+                        dto_index.compile_type_to_json_schema(&p.type_name),
+                    );
+                    if let Some(ref desc) = p.description {
+                        p_obj.insert("description".to_string(), Value::String(desc.clone()));
+                    }
+                    Value::Object(p_obj)
+                })
+                .collect();
+            op.insert("parameters".to_string(), Value::Array(params_json));
+        }
+
+        if let Some(ref rb) = ep.request_body {
+            let schema = rb.json_schema.clone().unwrap_or_else(|| {
+                rb.dto_type_name
+                    .as_deref()
+                    .map(|t| dto_index.compile_type_to_json_schema(t))
+                    .unwrap_or_else(|| json!({ "type": "object" }))
+            });
+            let mut content = Map::new();
+            content.insert(rb.content_type.clone(), json!({ "schema": schema }));
+            op.insert(
+                "requestBody".to_string(),
+                json!({
+                    "required": rb.required,
+                    "content": content
+                }),
+            );
+        }
+
+        let resp_schema = ep
+            .response_type
+            .as_deref()
+            .map(|t| dto_index.compile_type_to_json_schema(t));
+        let resp_200 = if let Some(schema) = resp_schema {
+            json!({
+                "description": "Success",
+                "content": {
+                    "application/json": { "schema": schema }
+                }
+            })
+        } else {
+            json!({ "description": "Success" })
+        };
+        op.insert("responses".to_string(), json!({ "200": resp_200 }));
+
+        path_obj.insert(ep.http_method.as_str().to_lowercase(), Value::Object(op));
+    }
+
+    let mut schemas = Map::new();
+    for dto in dto_index.all_schemas() {
+        schemas.insert(
+            dto.name.clone(),
+            dto_index.compile_type_to_json_schema(&dto.name),
+        );
+    }
+
+    let mut doc = Map::new();
+    doc.insert("openapi".to_string(), Value::String("3.1.0".to_string()));
+    doc.insert(
+        "info".to_string(),
+        json!({ "title": title, "version": version }),
+    );
+    if let Some(url) = server_url {
+        doc.insert("servers".to_string(), json!([{ "url": url }]));
+    }
+    doc.insert("paths".to_string(), Value::Object(paths));
+    doc.insert(
+        "components".to_string(),
+        json!({
+            "schemas": schemas,
+            "securitySchemes": {
+                "bearerAuth": {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "bearerFormat": "JWT"
+                }
+            }
+        }),
+    );
+
+    Value::Object(doc)
 }

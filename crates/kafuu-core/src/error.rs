@@ -50,4 +50,8 @@ pub enum KafuuError {
     /// JSON serialization or deserialization failure.
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+
+    /// Security boundary violation (e.g. path traversal outside workspace root).
+    #[error("security violation: {0}")]
+    SecurityViolation(String),
 }

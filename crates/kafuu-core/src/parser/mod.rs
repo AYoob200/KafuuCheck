@@ -7,7 +7,9 @@ pub mod scanner;
 pub mod typescript;
 
 use crate::error::KafuuResult;
-use crate::model::{GuardInfo, HttpMethod, NodeRole, ParamInfo};
+use crate::model::{
+    EndpointParameter, FieldConstraint, GuardInfo, HttpMethod, NodeRole, ParamInfo, RequestBodyMeta,
+};
 use rayon::prelude::*;
 use scanner::scan_workspace_files;
 use std::collections::HashMap;
@@ -62,16 +64,61 @@ pub enum TypeKind {
     Struct,
     /// Record declaration.
     Record,
+    /// Enum declaration.
+    Enum,
 }
 
-/// A class, struct, interface, or module-level container extracted from a source file.
+/// An argument expression captured at an `ExtractedCallSite`.
+#[derive(Debug, Clone, Default)]
+pub struct ExtractedArg {
+    /// Raw source expression text.
+    pub raw_expr: String,
+    /// Root identifier name if expression is `ident` or `ident.member`.
+    pub root_ident: Option<String>,
+    /// Member path segments after `root_ident` (e.g., `["Number"]` for `dto.Number`).
+    pub member_path: Vec<String>,
+    /// Constructed type name if argument is `new SomeDto(...)`.
+    pub constructed_type: Option<String>,
+    /// Nested arguments passed to `new SomeDto(...)`.
+    pub constructor_args: Vec<ExtractedArg>,
+    /// `true` if expression reads from authenticated user claims (`User.*`, `req.user`).
+    pub is_auth_claim: bool,
+}
+
+/// Intra-procedural local variable assignment lineage inside a method body.
+#[derive(Debug, Clone)]
+pub struct LocalAssignFlow {
+    /// Target local variable name.
+    pub target_var: String,
+    /// Call-site line if assigned from an invocation.
+    pub source_call_line: Option<usize>,
+    /// Method name if assigned from an invocation.
+    pub source_call_method: Option<String>,
+    /// Direct source expression if assigned without an invocation.
+    pub source_expr: Option<ExtractedArg>,
+}
+
+/// Return expression lineage captured inside a method body.
+#[derive(Debug, Clone)]
+pub struct ReturnFlow {
+    /// 1-based line number of the return statement or expression body.
+    pub line: usize,
+    /// Method name if returning an invocation result (after unwrapping `Ok(...)`, etc.).
+    pub returned_call_method: Option<String>,
+    /// Identifier name if returning a variable or parameter.
+    pub returned_ident: Option<String>,
+    /// Raw return expression text.
+    pub raw_expr: String,
+}
+
+/// A class, struct, interface, enum, or module-level container extracted from a source file.
 #[derive(Debug, Clone)]
 pub struct ExtractedType {
     /// Unqualified type name.
     pub name: String,
     /// Enclosing namespace or module path.
     pub namespace_or_module: Option<String>,
-    /// Container kind (`Class`, `Interface`, `Struct`, `Record`).
+    /// Container kind (`Class`, `Interface`, `Struct`, `Record`, `Enum`).
     pub kind: TypeKind,
     /// Inherited base class and implemented interfaces.
     pub base_types: Vec<String>,
@@ -81,6 +128,10 @@ pub struct ExtractedType {
     pub fields: Vec<ExtractedField>,
     /// 1-based start line of the type declaration.
     pub line: usize,
+    /// Optional doc summary comment.
+    pub doc_summary: Option<String>,
+    /// Enum member names or string values (for `TypeKind::Enum`).
+    pub enum_values: Vec<String>,
 }
 
 /// A typed field, property, or constructor-injected member on a class/interface.
@@ -92,6 +143,20 @@ pub struct ExtractedField {
     pub type_name: String,
     /// Full declared type text (e.g. `"IRequestHandler<GetOrderQuery, OrderDto>"`).
     pub raw_type: String,
+    /// Explicit JSON property alias (`[JsonPropertyName("...")]`), if any.
+    pub json_name_override: Option<String>,
+    /// `true` if nullable (`?` or `| null`).
+    pub is_nullable: bool,
+    /// `true` if optional.
+    pub is_optional: bool,
+    /// Default value expression, if any.
+    pub default_value: Option<String>,
+    /// Raw attributes/decorators on this field/property.
+    pub decorators_or_attrs: Vec<String>,
+    /// Extracted validation constraints.
+    pub constraints: Vec<FieldConstraint>,
+    /// `true` for public DTO properties/fields; `false` for private DI fields.
+    pub is_public_dto_member: bool,
 }
 
 /// An unresolved call expression captured inside a function/method body.
@@ -107,6 +172,8 @@ pub struct ExtractedCallSite {
     pub first_arg_constructed_type: Option<String>,
     /// 1-based line number of the call expression.
     pub call_site_line: usize,
+    /// Parsed argument expressions in positional order.
+    pub args: Vec<ExtractedArg>,
 }
 
 /// Framework-detected synthetic message/CQRS dispatch at a call site (e.g. MediatR or NestJS CQRS).
@@ -149,6 +216,20 @@ pub struct ExtractedMethod {
     pub calls: Vec<ExtractedCallSite>,
     /// Initial architectural role inferred by language/framework extractors.
     pub inferred_role: NodeRole,
+    /// Doc summary comment extracted from XML docs or JSDoc.
+    pub doc_summary: Option<String>,
+    /// Detailed doc description.
+    pub doc_description: Option<String>,
+    /// Full raw return type expression before unwrapping `Task<T>` / `Promise<T>`.
+    pub raw_return_type: Option<String>,
+    /// Per-parameter attributes/decorators aligned by index with `inputs`.
+    pub param_attrs: Vec<Vec<String>>,
+    /// Per-parameter default value expressions aligned by index with `inputs`.
+    pub param_defaults: Vec<Option<String>>,
+    /// Intra-procedural local variable assignment flows.
+    pub local_flows: Vec<LocalAssignFlow>,
+    /// Return expression lineage inside this method.
+    pub return_flows: Vec<ReturnFlow>,
 }
 
 /// A framework-discovered HTTP endpoint mapped to an `entry_node_id` in the same file.
@@ -172,6 +253,22 @@ pub struct RawEndpoint {
     pub guards_and_middlewares: Vec<GuardInfo>,
     /// 1-based line number of the endpoint handler.
     pub line: usize,
+    /// Swagger grouping tag.
+    pub tag: String,
+    /// Short operation summary.
+    pub summary: Option<String>,
+    /// Detailed operation description.
+    pub description: Option<String>,
+    /// `true` if deprecated (`[Obsolete]` / `@deprecated`).
+    pub deprecated: bool,
+    /// `true` if protected by an auth guard.
+    pub requires_auth: bool,
+    /// Bound HTTP parameters.
+    pub parameters: Vec<EndpointParameter>,
+    /// Bound HTTP request body metadata.
+    pub request_body: Option<RequestBodyMeta>,
+    /// Unwrapped success response DTO type name.
+    pub response_type: Option<String>,
 }
 
 /// Complete static extraction output for a single source file.

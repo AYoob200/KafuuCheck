@@ -189,3 +189,64 @@ forbid_calls = [
     assert_eq!(violations[0].file_path, "DirectDbController.cs");
     assert_eq!(violations[0].line, 21);
 }
+
+#[test]
+fn cross_function_dataflow_traces_http_params_body_cqrs_and_returns() {
+    use kafuu_core::config::KafuuConfig;
+    use kafuu_core::indexer::graph_builder::WorkspaceGraph;
+    use kafuu_core::indexer::symbol_table::SymbolTable;
+    use kafuu_core::model::DataFlowOrigin;
+    use kafuu_core::parser::ParserRegistry;
+    use std::path::PathBuf;
+
+    let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("aspnet_sample");
+
+    let registry = ParserRegistry::with_defaults().expect("parser registry");
+    let files = registry
+        .parse_workspace(&fixture_root, "auto")
+        .expect("parse aspnet_sample");
+    let table = SymbolTable::build(files, &KafuuConfig::default()).expect("symbol table");
+    let graph = WorkspaceGraph::build(&table);
+
+    let get_ep = table
+        .endpoints
+        .iter()
+        .find(|e| e.endpoint_id == "GET:/api/orders/{}")
+        .expect("GET:/api/orders/{}");
+    let get_map = graph
+        .extract_function_map_with_dataflow(get_ep, &table)
+        .expect("get map");
+    assert!(get_map.data_flow.entry_bindings.iter().any(
+        |(p, o)| p == "id" && matches!(o, DataFlowOrigin::HttpPath { param } if param == "id")
+    ));
+    assert!(get_map.data_flow.edge_bindings.iter().any(|eb| eb
+        .root_origins
+        .iter()
+        .any(|o| matches!(o, DataFlowOrigin::ConstructedDto { dto_name, .. } if dto_name == "GetOrderQuery"))));
+    assert!(!get_map.data_flow.response_origins.is_empty());
+
+    let post_ep = table
+        .endpoints
+        .iter()
+        .find(|e| e.endpoint_id == "POST:/api/orders")
+        .expect("POST:/api/orders");
+    let post_map = graph
+        .extract_function_map_with_dataflow(post_ep, &table)
+        .expect("post map");
+    assert!(post_map
+        .data_flow
+        .entry_bindings
+        .iter()
+        .any(|(p, o)| p == "dto" && matches!(o, DataFlowOrigin::HttpBody { field_path: None })));
+    assert!(post_map
+        .data_flow
+        .edge_bindings
+        .iter()
+        .any(|eb| eb.root_origins.iter().any(
+            |o| matches!(o, DataFlowOrigin::HttpBody { field_path: Some(fp) } if fp == "Number")
+        )));
+    assert!(!post_map.data_flow.response_origins.is_empty());
+}

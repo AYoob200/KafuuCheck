@@ -99,3 +99,89 @@ fn extracts_nestjs_sample_controllers_guards_di_cqrs_and_roles() {
     assert!(found_get_order_handler);
     assert!(found_repo_data_access);
 }
+
+#[test]
+fn extracts_v2_nestjs_swagger_params_dtos_enums_and_dataflow() {
+    use kafuu_core::model::{FieldConstraint, ParamLocation};
+    use kafuu_core::parser::TypeKind;
+
+    let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("nestjs_sample");
+
+    let registry = ParserRegistry::with_defaults().expect("default parser registry should build");
+    let files = registry
+        .parse_workspace(&fixture_root, "auto")
+        .expect("nestjs_sample should parse cleanly");
+
+    let mut found_get = false;
+    let mut found_post = false;
+    let mut found_dto = false;
+    let mut found_enum = false;
+
+    for file in &files {
+        for raw in &file.raw_endpoints {
+            if raw.action_name.as_deref() == Some("getOrder") {
+                found_get = true;
+                assert_eq!(raw.tag, "Orders");
+                assert_eq!(raw.summary.as_deref(), Some("Get order by ID"));
+                assert!(raw.requires_auth);
+                assert_eq!(raw.response_type.as_deref(), Some("OrderDto"));
+                assert_eq!(raw.parameters.len(), 2);
+                assert_eq!(raw.parameters[0].name, "id");
+                assert_eq!(raw.parameters[0].location, ParamLocation::Path);
+                assert!(raw.parameters[0].required);
+                assert_eq!(raw.parameters[1].name, "includeItems");
+                assert_eq!(raw.parameters[1].location, ParamLocation::Query);
+                assert!(!raw.parameters[1].required);
+            }
+            if raw.action_name.as_deref() == Some("createOrder") {
+                found_post = true;
+                assert_eq!(raw.response_type.as_deref(), Some("OrderDto"));
+                let rb = raw
+                    .request_body
+                    .as_ref()
+                    .expect("POST should have request_body");
+                assert_eq!(rb.dto_type_name.as_deref(), Some("CreateOrderDto"));
+                assert!(rb.required);
+            }
+        }
+
+        for ty in &file.types {
+            if ty.name == "OrderStatus" {
+                found_enum = true;
+                assert_eq!(ty.kind, TypeKind::Enum);
+                assert_eq!(ty.enum_values, vec!["Pending", "Paid"]);
+            }
+            if ty.name == "CreateOrderDto" {
+                found_dto = true;
+                assert_eq!(ty.fields.len(), 2);
+                let f0 = &ty.fields[0];
+                assert_eq!(f0.name, "number");
+                assert!(f0.is_public_dto_member);
+                assert!(f0.constraints.contains(&FieldConstraint::Required));
+                assert!(f0
+                    .constraints
+                    .contains(&FieldConstraint::MinLength { value: 3 }));
+                assert!(ty.fields[1].is_optional);
+            }
+        }
+
+        for m in &file.methods {
+            if m.owner_type.as_deref() == Some("OrdersController") && m.name == "createOrder" {
+                assert!(m.local_flows.iter().any(|lf| lf.target_var == "created"
+                    && lf.source_call_method.as_deref() == Some("createOrder")));
+                assert!(m
+                    .return_flows
+                    .iter()
+                    .any(|rf| rf.returned_ident.as_deref() == Some("created")));
+            }
+        }
+    }
+
+    assert!(found_get);
+    assert!(found_post);
+    assert!(found_dto);
+    assert!(found_enum);
+}

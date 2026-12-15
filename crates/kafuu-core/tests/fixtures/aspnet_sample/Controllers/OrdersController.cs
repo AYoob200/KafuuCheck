@@ -20,15 +20,21 @@ public class OrdersController : ControllerBase
         _mediator = mediator;
     }
 
+    /// <summary>
+    /// Fetch an order by id.
+    /// </summary>
     [HttpGet("{id:guid}")]
-    public async Task<ActionResult<OrderDto>> GetById(Guid id, CancellationToken ct = default)
+    public async Task<ActionResult<OrderDto>> GetById(Guid id, [FromQuery] bool includeItems = false, CancellationToken ct = default)
     {
         var result = await _mediator.Send(new GetOrderQuery(id), ct);
         return Ok(result);
     }
 
+    /// <summary>
+    /// Create a new order.
+    /// </summary>
     [HttpPost("")]
-    public async Task<ActionResult<OrderDto>> Create(CreateOrderDto dto, CancellationToken ct = default)
+    public async Task<ActionResult<OrderDto>> Create([FromBody] CreateOrderDto dto, CancellationToken ct = default)
     {
         var created = await _orderService.CreateOrderAsync(dto, ct);
         return Ok(created);

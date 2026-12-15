@@ -173,6 +173,14 @@ impl SymbolTable {
                     guards_and_middlewares: ep.guards_and_middlewares,
                     file_path: file.rel_path.clone(),
                     line: ep.line,
+                    tag: ep.tag,
+                    summary: ep.summary,
+                    description: ep.description,
+                    deprecated: ep.deprecated,
+                    requires_auth: ep.requires_auth,
+                    parameters: ep.parameters,
+                    request_body: ep.request_body,
+                    response_type: ep.response_type,
                 });
             }
         }
@@ -263,6 +271,11 @@ impl SymbolTable {
             method_file_paths,
             bus_dispatches_by_caller,
         })
+    }
+
+    /// Returns the extracted AST method metadata for `node_id`, if it is workspace user code.
+    pub fn extracted_method(&self, node_id: &str) -> Option<&ExtractedMethod> {
+        self.extracted_methods.get(node_id)
     }
 
     /// Resolves all call sites originating from `caller_id` (Pass 2).

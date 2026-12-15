@@ -79,7 +79,7 @@ fn stdio_rpc_handles_ping_unknown_method_and_parse_error_with_pure_stdout() {
     assert_eq!(frames.len(), 3);
 
     assert_eq!(frames[0]["id"], 1);
-    assert_eq!(frames[0]["result"]["version"], "0.1.0");
+    assert_eq!(frames[0]["result"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(frames[0]["result"]["indexedFiles"], 0);
 
     assert_eq!(frames[1]["id"], 2);
@@ -276,4 +276,117 @@ public class OrdersController : ControllerBase
     assert_eq!(frames[1]["result"]["endpointId"], "GET:/api/orders/{}");
     assert_eq!(frames[2]["result"]["statusCode"], 200);
     assert_eq!(frames[3]["result"]["overallVerdict"], "pass");
+}
+
+#[tokio::test]
+async fn stdio_rpc_serves_v2_swagger_openapi_execute_history_dataflow_and_path_jailed_snippet() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/orders"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "id": 1, "number": "ORD-9" })),
+        )
+        .mount(&server)
+        .await;
+
+    let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("kafuu-core")
+        .join("tests")
+        .join("fixtures")
+        .join("aspnet_sample");
+    let workspace_str = fixture_root.to_string_lossy().replace('\\', "/");
+
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&frame_message(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"workspace/index","params":{{"workspacePath":"{workspace_str}"}}}}"#
+    )));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":2,"method":"swagger/listSchemas","params":{}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":3,"method":"swagger/getEndpointSpec","params":{"endpointId":"POST:/api/orders"}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":4,"method":"contract/exportOpenApi","params":{"title":"Test","version":"2.0.0"}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(&format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"http/execute","params":{{"endpointId":"POST:/api/orders","baseUrl":"{}","body":{{"kind":"json","value":{{"Number":"ORD-9"}}}}}}}}"#,
+        server.uri()
+    )));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":6,"method":"http/history","params":{"endpointId":"POST:/api/orders"}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":7,"method":"flow/getDataFlow","params":{"endpointId":"POST:/api/orders"}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":8,"method":"source/getSnippet","params":{"filePath":"Controllers/OrdersController.cs","line":31,"contextLines":3}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":9,"method":"source/getSnippet","params":{"filePath":"../secrets.txt","line":1}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":10,"method":"source/getSnippet","params":{"filePath":".env","line":1}}"#,
+    ));
+
+    let bin = env!("CARGO_BIN_EXE_kafuu");
+    let mut child = Command::new(bin)
+        .arg("--stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn kafuu --stdio");
+
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&payload).unwrap();
+    }
+
+    let output = child.wait_with_output().expect("wait_with_output");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let frames = parse_all_frames(&output.stdout);
+    assert_eq!(frames.len(), 10);
+
+    // 2: swagger/listSchemas
+    assert!(frames[1]["result"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty()));
+    // 3: swagger/getEndpointSpec
+    assert_eq!(
+        frames[2]["result"]["endpoint"]["endpointId"],
+        "POST:/api/orders"
+    );
+    assert!(frames[2]["result"]["sampleRequestBody"].is_object());
+    // 4: contract/exportOpenApi
+    assert_eq!(frames[3]["result"]["openapi"], "3.1.0");
+    // 5: http/execute
+    assert_eq!(frames[4]["result"]["statusCode"], 200);
+    // 6: http/history
+    assert_eq!(frames[5]["result"].as_array().unwrap().len(), 1);
+    // 7: flow/getDataFlow
+    assert!(!frames[6]["result"]["dataFlow"]["entryBindings"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // 8: source/getSnippet valid
+    assert_eq!(frames[7]["result"]["language"], "csharp");
+    assert!(frames[7]["result"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["isTarget"] == true));
+    // 9 & 10: path traversal & .env -> SECURITY_ERROR (-32005)
+    assert_eq!(frames[8]["error"]["code"], -32005);
+    assert_eq!(frames[9]["error"]["code"], -32005);
 }
