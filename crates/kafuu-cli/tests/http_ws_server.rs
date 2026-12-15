@@ -166,3 +166,25 @@ async fn http_ws_and_embedded_ui_server_lifecycle() {
     assert_eq!(eval_resp["result"]["endpointId"], "GET:/api/orders/{}");
     assert_eq!(eval_resp["result"]["pillars"].as_array().unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn embedded_v2_studio_assets_are_served() {
+    let session = Arc::new(RpcSession::new());
+    let router = build_app_router(session);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    let base_url = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    for asset in ["/styles.css", "/app.js", "/swagger.js", "/dataflow.js"] {
+        let resp = client
+            .get(format!("{base_url}{asset}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "missing embedded asset {asset}");
+    }
+}
