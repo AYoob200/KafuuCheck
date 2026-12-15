@@ -57,6 +57,23 @@ KafuuCheck/
 
 ---
 
+## Download
+
+Prebuilt binaries for Windows and Linux are published on [GitHub Releases](https://github.com/AYoob200/KafuuCheck/releases/latest):
+
+- **Windows (x86_64):** [kafuucheck-windows-x86_64.exe](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-windows-x86_64.exe)
+- **Linux (x86_64 binary):** [kafuucheck-linux-x86_64](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-linux-x86_64)
+- **Linux (x86_64 `.tar.gz`, preserves permissions):** [kafuucheck-linux-x86_64.tar.gz](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-linux-x86_64.tar.gz)
+
+On Linux, make the standalone binary executable after downloading:
+
+```bash
+chmod +x kafuucheck-linux-x86_64
+./kafuucheck-linux-x86_64 --version
+```
+
+---
+
 ## Getting Started
 
 ### Prerequisites
@@ -68,7 +85,7 @@ KafuuCheck/
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/[TODO: Insert GitHub username]/KafuuCheck.git
+   git clone https://github.com/AYoob200/KafuuCheck.git
    cd KafuuCheck
    ```
 
