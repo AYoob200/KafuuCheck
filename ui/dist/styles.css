@@ -207,8 +207,152 @@ textarea.code-editor { font-family: var(--font-mono); min-height: 150px; resize:
 }
 .modal-header h3 { margin: 0; }
 .modal-body { padding: 16px; overflow-y: auto; }
-.df-layout { display: grid; grid-template-columns: 1fr 380px; gap: 14px; }
-@media (max-width: 1024px) {
+.mono { font-family: var(--font-mono); }
+
+/* ---------- Data-flow graph ---------- */
+.df-layout { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 14px; align-items: start; }
+.df-pinpoint { border-color: var(--red); }
+.df-pinpoint h4 { color: var(--red); }
+.df-canvas-card { padding: 0; overflow: hidden; }
+.df-canvas {
+  position: relative;
+  height: 620px;
+  min-height: 320px;
+  resize: vertical;
+  overflow: hidden;
+  background: var(--surface-2);
+  border-radius: 8px;
+  outline: none;
+  user-select: none;
+  touch-action: none;
+}
+.df-svg { display: block; cursor: grab; }
+.df-canvas.panning .df-svg { cursor: grabbing; }
+.df-canvas.dragging-node .df-svg, .df-canvas.dragging-node .df-node { cursor: grabbing; }
+.df-hint {
+  position: absolute; left: 10px; bottom: 8px; font-size: 0.72rem;
+  background: rgba(11, 17, 32, 0.85); padding: 3px 8px; border-radius: 6px; pointer-events: none;
+}
+.df-edge-path { stroke: #475569; stroke-width: 1.6; transition: stroke 0.15s; }
+.df-edge-label { fill: #64748b; font-size: 10px; font-family: var(--font-mono); pointer-events: none; }
+.df-edge-cycle .df-edge-path { stroke: var(--amber); stroke-dasharray: 5 4; }
+.df-edge.hi .df-edge-path { stroke: var(--accent); stroke-width: 2.4; }
+.df-edge.hi .df-edge-label { fill: #bae6fd; }
+.df-node { cursor: grab; }
+.df-node-box { fill: #111a2e; stroke-width: 1.6; transition: filter 0.15s; }
+.df-node:hover .df-node-box { fill: #16213a; }
+.df-node.selected .df-node-box { stroke-width: 3; filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.55)); }
+.df-node-ext .df-node-box { fill: #0d1424; stroke-dasharray: 4 3; }
+.df-node-title { fill: #f1f5f9; font-size: 13px; font-weight: 700; }
+.df-node-sub { fill: #94a3b8; font-size: 10.5px; }
+.df-node-loc { fill: #7dd3fc; font-size: 10.5px; font-family: var(--font-mono); }
+.df-node-time text { font-size: 10.5px; font-weight: 600; font-family: var(--font-mono); }
+.df-loc-btn { cursor: pointer; }
+.df-loc-btn rect { fill: #1e293b; stroke: #334155; }
+.df-loc-btn:hover rect { fill: #334155; stroke: var(--accent); }
+.df-loc-btn text { font-size: 12px; }
+
+.df-popover {
+  position: absolute; z-index: 5; width: 320px; max-width: calc(100% - 16px);
+  background: var(--surface); border: 1px solid var(--accent); border-radius: 10px;
+  padding: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); font-size: 0.82rem; user-select: text;
+}
+.df-pop-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }
+.df-pop-head .btn-icon { font-size: 1.1rem; line-height: 1; padding: 0 4px; }
+.df-pop-path {
+  margin-top: 8px; padding: 6px 8px; background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 6px; font-size: 0.75rem; word-break: break-all;
+}
+.df-pop-root { display: flex; gap: 6px; margin-top: 8px; }
+.df-popover a.btn { text-decoration: none; display: inline-block; }
+.kv { display: grid; grid-template-columns: 100px 1fr; gap: 6px; padding: 3px 0; align-items: baseline; }
+.kv > span { color: var(--muted); }
+.kv code { word-break: break-all; color: var(--text); }
+
+/* ---------- Inspector ---------- */
+.df-inspector { max-height: 760px; overflow-y: auto; position: sticky; top: 0; }
+.insp-head { border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 10px; }
+.insp-name { margin: 0 !important; font-size: 1.05rem !important; color: var(--text) !important; word-break: break-all; }
+.insp-loc { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.insp-loc-grid { display: grid; grid-template-columns: 20px 1fr; gap: 2px 6px; font-size: 0.78rem; min-width: 0; }
+.insp-loc-grid code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag {
+  display: inline-block; font-size: 0.7rem; padding: 1px 7px; border-radius: 4px;
+  border: 1px solid var(--border); color: var(--muted); font-family: var(--font-mono);
+}
+.tag-exact { color: var(--green); border-color: var(--green); }
+.tag-candidates { color: var(--amber); border-color: var(--amber); }
+.tag-dynamicFallback { color: var(--red); border-color: var(--red); }
+.tag-cycle { color: var(--amber); border-color: var(--amber); }
+.insp-tabs { display: flex; gap: 4px; margin-bottom: 10px; background: var(--surface-2); padding: 3px; border-radius: 8px; }
+.insp-tab {
+  flex: 1; background: transparent; border: none; color: var(--muted); padding: 6px; border-radius: 6px;
+  cursor: pointer; font-weight: 600; font-size: 0.8rem;
+}
+.insp-tab.active { background: var(--surface); color: var(--accent); box-shadow: inset 0 0 0 1px var(--border); }
+.insp-section { margin-bottom: 14px; }
+.insp-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; margin-bottom: 6px; }
+.sig { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 0.78rem; line-height: 1.5; word-break: break-word; }
+.sig-owner { color: #c4b5fd; }
+.sig-name { color: #fde68a; font-weight: 700; }
+.sig-param { color: #e2e8f0; }
+.sig-type { color: #5eead4; }
+.insp-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+.insp-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.insp-table td { padding: 6px; border-bottom: 1px solid rgba(51, 65, 85, 0.5); vertical-align: top; }
+.insp-list { margin: 6px 0 0; padding-left: 18px; font-size: 0.8rem; }
+.chip {
+  display: inline-block; font-size: 0.74rem; padding: 2px 8px; border-radius: 999px; margin: 1px 0;
+  background: #1e293b; border: 1px solid var(--border); color: #cbd5e1; white-space: nowrap;
+}
+.chip b { color: var(--text); font-weight: 600; }
+.chip-http { border-color: #0ea5e9; background: rgba(14, 165, 233, 0.12); }
+.chip-auth { border-color: var(--amber); background: rgba(245, 158, 11, 0.12); }
+.chip-call { border-color: var(--purple); background: rgba(168, 85, 247, 0.12); }
+.chip-lit { border-color: var(--green); background: rgba(34, 197, 94, 0.1); }
+.chip-unknown { border-style: dashed; }
+.chip-dto { border-left: 2px solid var(--purple); padding-left: 8px; margin: 2px 0; }
+.chip-dto-head { border-color: var(--purple); }
+.dto-field { font-size: 0.74rem; margin: 3px 0 0 4px; }
+.call-row {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  margin-bottom: 6px; cursor: pointer; font-size: 0.8rem;
+}
+.call-row:hover { border-color: var(--accent); }
+.call-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.call-binds { margin-top: 6px; font-size: 0.74rem; color: var(--muted); border-top: 1px dashed var(--border); padding-top: 4px; }
+
+/* JSON tree */
+.json-view {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+  font-family: var(--font-mono); font-size: 0.76rem; overflow-x: auto; line-height: 1.55;
+}
+.jv-node > summary { cursor: pointer; list-style: none; }
+.jv-node > summary::-webkit-details-marker { display: none; }
+.jv-node > summary::before { content: '▸'; display: inline-block; width: 12px; color: var(--muted); transition: transform 0.1s; }
+.jv-node[open] > summary::before { transform: rotate(90deg); }
+.jv-node[open] > summary .jv-summary { color: #475569; }
+.jv-children { padding-left: 14px; border-left: 1px dashed #263248; margin-left: 4px; }
+.jv-row { padding-left: 12px; word-break: break-word; }
+.jv-key { color: #93c5fd; }
+.jv-punc, .jv-summary { color: var(--muted); }
+.jv-str { color: #86efac; }
+.jv-num { color: #fca5a5; }
+.jv-bool { color: #fbbf24; }
+.jv-null { color: #94a3b8; font-style: italic; }
+.insp-table .json-view { padding: 4px 6px; }
+
+/* Source preview */
+.code-view { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; font-family: var(--font-mono); font-size: 0.74rem; overflow-x: auto; padding: 4px 0; }
+.code-line { display: flex; white-space: pre; }
+.code-line.target { background: rgba(56, 189, 248, 0.15); box-shadow: inset 3px 0 0 var(--accent); }
+.code-ln { flex: 0 0 44px; text-align: right; padding-right: 10px; color: #475569; user-select: none; }
+.code-txt { padding-right: 10px; }
+
+@media (max-width: 1280px) {
   .df-layout { grid-template-columns: 1fr; }
+  .df-inspector { position: static; max-height: none; }
+}
+@media (max-width: 1024px) {
   .sidebar { width: 260px; }
 }
