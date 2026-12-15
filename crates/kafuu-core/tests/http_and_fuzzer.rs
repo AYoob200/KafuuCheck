@@ -235,3 +235,144 @@ async fn fuzzer_detects_500_and_stack_trace_or_orm_leaks() {
     assert_eq!(query_leak.status_code, Some(400));
     assert!(query_leak.leaked_sensitive_error);
 }
+
+#[tokio::test]
+async fn interactive_http_executor_curl_redaction_and_live_flow_trace_pinpoint() {
+    use kafuu_core::config::KafuuConfig;
+    use kafuu_core::indexer::graph_builder::WorkspaceGraph;
+    use kafuu_core::indexer::symbol_table::SymbolTable;
+    use kafuu_core::model::{AuthPreset, BodyPayload, FlowStepStatus, InteractiveRequest};
+    use kafuu_core::parser::ParserRegistry;
+    use kafuu_core::tester::interactive::execute_interactive_request;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("aspnet_sample");
+    let registry = ParserRegistry::with_defaults().expect("parser registry");
+    let files = registry
+        .parse_workspace(&fixture_root, "auto")
+        .expect("parse aspnet_sample");
+    let table = SymbolTable::build(files, &KafuuConfig::default()).expect("symbol table");
+    let graph = WorkspaceGraph::build(&table);
+
+    let post_ep = table
+        .endpoints
+        .iter()
+        .find(|e| e.endpoint_id == "POST:/api/orders")
+        .expect("POST:/api/orders");
+    let map = graph
+        .extract_function_map_with_dataflow(post_ep, &table)
+        .expect("map with dataflow");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/orders"))
+        .and(header("authorization", "Bearer secret-jwt"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "id": 42, "number": "ORD-1" })),
+        )
+        .mount(&server)
+        .await;
+
+    let req = InteractiveRequest {
+        endpoint_id: post_ep.endpoint_id.clone(),
+        base_url: None,
+        path_params: BTreeMap::new(),
+        query_params: BTreeMap::new(),
+        headers: BTreeMap::new(),
+        auth: AuthPreset::Bearer {
+            token: "secret-jwt".to_string(),
+        },
+        body: BodyPayload::Json {
+            value: json!({ "Number": "ORD-1" }),
+        },
+        validate_contract: false,
+        trace_data_flow: true,
+        mask_secrets_in_curl: true,
+    };
+
+    let res = execute_interactive_request(
+        1,
+        &req,
+        post_ep,
+        &server.uri(),
+        2000,
+        &BTreeMap::new(),
+        None,
+        Some(&map),
+    )
+    .await
+    .expect("execute interactive request");
+
+    assert_eq!(res.status_code, 200);
+    assert!(res.curl_command.contains("***REDACTED***"));
+    assert!(!res.curl_command.contains("secret-jwt"));
+    assert!(res.curl_command.contains("--data-raw"));
+    let trace = res.flow_trace.expect("flow_trace");
+    assert!(trace.failure_pinpoint.is_none());
+    assert!(trace
+        .steps
+        .iter()
+        .all(|s| s.status == FlowStepStatus::ReachedProjected));
+
+    // 401 -> authGuard pinpoint
+    let server_401 = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/orders"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server_401)
+        .await;
+    let res_401 = execute_interactive_request(
+        2,
+        &req,
+        post_ep,
+        &server_401.uri(),
+        2000,
+        &BTreeMap::new(),
+        None,
+        Some(&map),
+    )
+    .await
+    .expect("execute 401");
+    let fp_401 = res_401
+        .flow_trace
+        .expect("trace 401")
+        .failure_pinpoint
+        .expect("pinpoint 401");
+    assert_eq!(fp_401.stage, "authGuard");
+
+    // 500 SqlException -> dataAccess pinpoint
+    let server_500 = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/orders"))
+        .respond_with(
+            ResponseTemplate::new(500)
+                .set_body_string("Microsoft.Data.SqlClient.SqlException: timeout"),
+        )
+        .mount(&server_500)
+        .await;
+    let res_500 = execute_interactive_request(
+        3,
+        &req,
+        post_ep,
+        &server_500.uri(),
+        2000,
+        &BTreeMap::new(),
+        None,
+        Some(&map),
+    )
+    .await
+    .expect("execute 500");
+    let fp_500 = res_500
+        .flow_trace
+        .expect("trace 500")
+        .failure_pinpoint
+        .expect("pinpoint 500");
+    assert_eq!(fp_500.stage, "dataAccess");
+}
