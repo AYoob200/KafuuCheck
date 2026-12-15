@@ -1,10 +1,10 @@
 //! Tree-sitter TypeScript language extractor (`LanguageExtractor` implementation).
 
 use crate::error::{KafuuError, KafuuResult};
-use crate::model::{FunctionNode, NodeRole, ParamInfo};
+use crate::model::{FieldConstraint, FunctionNode, NodeRole, ParamInfo};
 use crate::parser::{
-    ExtractedCallSite, ExtractedField, ExtractedFile, ExtractedMethod, ExtractedType,
-    LanguageExtractor, SourceLanguage, TypeKind,
+    ExtractedArg, ExtractedCallSite, ExtractedField, ExtractedFile, ExtractedMethod, ExtractedType,
+    LanguageExtractor, LocalAssignFlow, ReturnFlow, SourceLanguage, TypeKind,
 };
 use std::collections::HashMap;
 use tree_sitter::{Node, Parser, Query};
@@ -171,7 +171,10 @@ fn walk_program(
             }
             return;
         }
-        "class_declaration" | "abstract_class_declaration" | "interface_declaration" => {
+        "class_declaration"
+        | "abstract_class_declaration"
+        | "interface_declaration"
+        | "enum_declaration" => {
             extract_type_declaration(node, bytes, rel_path, inherited_decorators, types, methods);
             return;
         }
@@ -214,10 +217,10 @@ fn extract_type_declaration(
     types: &mut Vec<ExtractedType>,
     methods: &mut Vec<ExtractedMethod>,
 ) {
-    let kind = if node.kind() == "interface_declaration" {
-        TypeKind::Interface
-    } else {
-        TypeKind::Class
+    let kind = match node.kind() {
+        "interface_declaration" => TypeKind::Interface,
+        "enum_declaration" => TypeKind::Enum,
+        _ => TypeKind::Class,
     };
 
     let Some(name_node) = node.child_by_field_name("name") else {
@@ -228,6 +231,7 @@ fn extract_type_declaration(
         return;
     }
 
+    let doc_summary = extract_jsdoc_summary(node, bytes);
     let mut decorators_or_attrs = inherited_decorators.to_vec();
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -262,6 +266,7 @@ fn extract_type_declaration(
     }
 
     let mut fields = Vec::new();
+    let mut enum_values = Vec::new();
     if let Some(body) = node.child_by_field_name("body") {
         let mut pending_decorators: Vec<String> = Vec::new();
         let mut bc = body.walk();
@@ -270,9 +275,18 @@ fn extract_type_declaration(
                 "decorator" => {
                     pending_decorators.push(clean_decorator_text(node_text(member, bytes)));
                 }
+                "enum_assignment" | "property_identifier" if kind == TypeKind::Enum => {
+                    let val_name = member
+                        .child_by_field_name("name")
+                        .map(|n| node_text(n, bytes).trim().to_string())
+                        .unwrap_or_else(|| node_text(member, bytes).trim().to_string());
+                    if !val_name.is_empty() {
+                        enum_values.push(val_name);
+                    }
+                }
                 "public_field_definition" | "property_signature" => {
+                    extract_ts_field(member, bytes, &pending_decorators, &mut fields);
                     pending_decorators.clear();
-                    extract_ts_field(member, bytes, &mut fields);
                 }
                 "method_definition" => {
                     let method_name = member
@@ -306,12 +320,111 @@ fn extract_type_declaration(
         decorators_or_attrs,
         fields,
         line: node.start_position().row + 1,
-        doc_summary: None,
-        enum_values: Vec::new(),
+        doc_summary,
+        enum_values,
     });
 }
 
-fn extract_ts_field(node: Node<'_>, bytes: &[u8], fields: &mut Vec<ExtractedField>) {
+fn extract_jsdoc_summary(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let mut prev = node.prev_sibling();
+    while let Some(sib) = prev {
+        if sib.kind() == "decorator" {
+            prev = sib.prev_sibling();
+            continue;
+        }
+        if sib.kind() == "comment" {
+            let text = node_text(sib, bytes).trim();
+            if text.starts_with("/**") {
+                let inner = text
+                    .trim_start_matches("/**")
+                    .trim_end_matches("*/")
+                    .lines()
+                    .map(|l| l.trim().trim_start_matches('*').trim())
+                    .take_while(|l| !l.starts_with('@'))
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !inner.is_empty() {
+                    return Some(inner);
+                }
+            }
+        }
+        break;
+    }
+    None
+}
+
+fn extract_class_validator_constraints(decorators: &[String]) -> Vec<FieldConstraint> {
+    let mut out = Vec::new();
+    for dec in decorators {
+        let name = dec.split('(').next().unwrap_or("").trim();
+        let inner = dec
+            .find('(')
+            .and_then(|s| dec.rfind(')').map(|e| &dec[s + 1..e]))
+            .unwrap_or("");
+        match name {
+            "IsNotEmpty" | "IsDefined" => out.push(FieldConstraint::Required),
+            "IsEmail" => out.push(FieldConstraint::Email),
+            "IsUUID" => out.push(FieldConstraint::Uuid),
+            "IsUrl" => out.push(FieldConstraint::Url),
+            "IsDateString" => out.push(FieldConstraint::DateTime),
+            "MinLength" => {
+                if let Some(v) = inner
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                {
+                    out.push(FieldConstraint::MinLength { value: v });
+                }
+            }
+            "MaxLength" => {
+                if let Some(v) = inner
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                {
+                    out.push(FieldConstraint::MaxLength { value: v });
+                }
+            }
+            "Min" => {
+                if let Some(v) = inner
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                {
+                    out.push(FieldConstraint::Minimum { value: v });
+                }
+            }
+            "Max" => {
+                if let Some(v) = inner
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                {
+                    out.push(FieldConstraint::Maximum { value: v });
+                }
+            }
+            "Matches" => {
+                let first = inner.split(',').next().unwrap_or("").trim();
+                let clean = first.trim_matches('/');
+                if !clean.is_empty() {
+                    out.push(FieldConstraint::Pattern {
+                        regex: clean.to_string(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn extract_ts_field(
+    node: Node<'_>,
+    bytes: &[u8],
+    pending_decorators: &[String],
+    fields: &mut Vec<ExtractedField>,
+) {
     let name = node
         .child_by_field_name("name")
         .map(|n| node_text(n, bytes).trim().to_string())
@@ -320,18 +433,48 @@ fn extract_ts_field(node: Node<'_>, bytes: &[u8], fields: &mut Vec<ExtractedFiel
         return;
     }
 
+    let mut decorators_or_attrs = pending_decorators.to_vec();
+    let mut is_private = false;
+    let mut has_question = false;
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "decorator" {
+            let dec = clean_decorator_text(node_text(child, bytes));
+            if !decorators_or_attrs.contains(&dec) {
+                decorators_or_attrs.push(dec);
+            }
+        } else if child.kind() == "accessibility_modifier" {
+            let mod_txt = node_text(child, bytes).trim();
+            if mod_txt == "private" || mod_txt == "protected" {
+                is_private = true;
+            }
+        } else if node_text(child, bytes).trim() == "?" {
+            has_question = true;
+        }
+    }
+
     let raw_type = extract_type_annotation(node, bytes).unwrap_or_else(|| "any".to_string());
+    let is_nullable = raw_type.contains("| null") || raw_type.contains("| undefined");
+    let default_value = node
+        .child_by_field_name("value")
+        .map(|v| node_text(v, bytes).trim().to_string());
+    let has_is_optional_dec = decorators_or_attrs
+        .iter()
+        .any(|d| d.split('(').next().unwrap_or("").trim() == "IsOptional");
+    let is_optional = has_question || has_is_optional_dec || is_nullable || default_value.is_some();
+    let constraints = extract_class_validator_constraints(&decorators_or_attrs);
+
     fields.push(ExtractedField {
         name,
         type_name: simplify_ts_base_identifier(&raw_type),
         raw_type,
         json_name_override: None,
-        is_nullable: false,
-        is_optional: false,
-        default_value: None,
-        decorators_or_attrs: Vec::new(),
-        constraints: Vec::new(),
-        is_public_dto_member: false,
+        is_nullable,
+        is_optional,
+        default_value,
+        decorators_or_attrs,
+        constraints,
+        is_public_dto_member: !is_private,
     });
 }
 
@@ -397,8 +540,13 @@ fn extract_type_annotation(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     }
 }
 
-fn extract_ts_params(param_list: Node<'_>, bytes: &[u8]) -> Vec<ParamInfo> {
+fn extract_ts_params_with_meta(
+    param_list: Node<'_>,
+    bytes: &[u8],
+) -> (Vec<ParamInfo>, Vec<Vec<String>>, Vec<Option<String>>) {
     let mut params = Vec::new();
+    let mut param_attrs = Vec::new();
+    let mut param_defaults = Vec::new();
     let mut cursor = param_list.walk();
     for child in param_list.named_children(&mut cursor) {
         if !matches!(
@@ -408,12 +556,28 @@ fn extract_ts_params(param_list: Node<'_>, bytes: &[u8]) -> Vec<ParamInfo> {
             continue;
         }
         let is_variadic = child.kind() == "rest_parameter";
-        let is_optional =
-            child.kind() == "optional_parameter" || child.child_by_field_name("value").is_some();
+        let default_value = child
+            .child_by_field_name("value")
+            .map(|v| node_text(v, bytes).trim().to_string());
+        let is_optional = child.kind() == "optional_parameter" || default_value.is_some();
+
+        let mut attrs = Vec::new();
+        let mut pc = child.walk();
+        for sub in child.named_children(&mut pc) {
+            if sub.kind() == "decorator" {
+                attrs.push(clean_decorator_text(node_text(sub, bytes)));
+            }
+        }
 
         let name = child
             .child_by_field_name("pattern")
-            .or_else(|| child.named_child(0))
+            .or_else(|| {
+                let mut pc2 = child.walk();
+                let res = child
+                    .named_children(&mut pc2)
+                    .find(|n| n.kind() != "decorator");
+                res
+            })
             .map(|n| {
                 node_text(n, bytes)
                     .trim()
@@ -432,8 +596,10 @@ fn extract_ts_params(param_list: Node<'_>, bytes: &[u8]) -> Vec<ParamInfo> {
             is_optional,
             is_variadic,
         });
+        param_attrs.push(attrs);
+        param_defaults.push(default_value);
     }
-    params
+    (params, param_attrs, param_defaults)
 }
 
 fn extract_ts_method(
@@ -450,6 +616,7 @@ fn extract_ts_method(
         return None;
     }
 
+    let doc_summary = extract_jsdoc_summary(node, bytes);
     let mut decorators_or_attrs = sibling_decorators.to_vec();
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -473,19 +640,27 @@ fn extract_ts_method(
             .as_deref()
             .is_some_and(|rt| rt.starts_with("Promise<"));
 
-    let inputs = node
+    let (inputs, param_attrs, param_defaults) = node
         .child_by_field_name("parameters")
-        .map(|pl| extract_ts_params(pl, bytes))
+        .map(|pl| extract_ts_params_with_meta(pl, bytes))
         .unwrap_or_default();
     let node_id = FunctionNode::build_id(rel_path, Some(owner_type), &name, &inputs);
 
     let mut local_var_types = HashMap::new();
     let mut calls = Vec::new();
+    let mut local_flows = Vec::new();
+    let mut return_flows = Vec::new();
     if let Some(body) = node.child_by_field_name("body") {
-        scan_ts_body(body, bytes, &mut local_var_types, &mut calls);
+        scan_ts_body_with_flows(
+            body,
+            bytes,
+            &mut local_var_types,
+            &mut calls,
+            &mut local_flows,
+            &mut return_flows,
+        );
     }
 
-    let param_count = inputs.len();
     Some(ExtractedMethod {
         node_id,
         name,
@@ -500,13 +675,13 @@ fn extract_ts_method(
         local_var_types,
         calls,
         inferred_role: NodeRole::Utility,
-        doc_summary: None,
+        doc_summary,
         doc_description: None,
         raw_return_type: return_type,
-        param_attrs: vec![Vec::new(); param_count],
-        param_defaults: vec![None; param_count],
-        local_flows: Vec::new(),
-        return_flows: Vec::new(),
+        param_attrs,
+        param_defaults,
+        local_flows,
+        return_flows,
     })
 }
 
@@ -522,6 +697,7 @@ fn extract_function_declaration(
         return None;
     }
 
+    let doc_summary = extract_jsdoc_summary(node, bytes);
     let return_type = node.child_by_field_name("return_type").map(|n| {
         node_text(n, bytes)
             .trim()
@@ -531,19 +707,27 @@ fn extract_function_declaration(
     });
     let is_async = node_text(node, bytes).trim_start().starts_with("async ");
 
-    let inputs = node
+    let (inputs, param_attrs, param_defaults) = node
         .child_by_field_name("parameters")
-        .map(|pl| extract_ts_params(pl, bytes))
+        .map(|pl| extract_ts_params_with_meta(pl, bytes))
         .unwrap_or_default();
     let node_id = FunctionNode::build_id(rel_path, None, &name, &inputs);
 
     let mut local_var_types = HashMap::new();
     let mut calls = Vec::new();
+    let mut local_flows = Vec::new();
+    let mut return_flows = Vec::new();
     if let Some(body) = node.child_by_field_name("body") {
-        scan_ts_body(body, bytes, &mut local_var_types, &mut calls);
+        scan_ts_body_with_flows(
+            body,
+            bytes,
+            &mut local_var_types,
+            &mut calls,
+            &mut local_flows,
+            &mut return_flows,
+        );
     }
 
-    let param_count = inputs.len();
     Some(ExtractedMethod {
         node_id,
         name,
@@ -558,21 +742,23 @@ fn extract_function_declaration(
         local_var_types,
         calls,
         inferred_role: NodeRole::Utility,
-        doc_summary: None,
+        doc_summary,
         doc_description: None,
         raw_return_type: return_type,
-        param_attrs: vec![Vec::new(); param_count],
-        param_defaults: vec![None; param_count],
-        local_flows: Vec::new(),
-        return_flows: Vec::new(),
+        param_attrs,
+        param_defaults,
+        local_flows,
+        return_flows,
     })
 }
 
-fn scan_ts_body(
+fn scan_ts_body_with_flows(
     node: Node<'_>,
     bytes: &[u8],
     local_var_types: &mut HashMap<String, String>,
     calls: &mut Vec<ExtractedCallSite>,
+    local_flows: &mut Vec<LocalAssignFlow>,
+    return_flows: &mut Vec<ReturnFlow>,
 ) {
     match node.kind() {
         "lexical_declaration" | "variable_declaration" => {
@@ -589,12 +775,62 @@ fn scan_ts_body(
                     continue;
                 }
                 if let Some(ann) = extract_type_annotation(child, bytes) {
-                    local_var_types.insert(var_name, simplify_ts_base_identifier(&ann));
+                    local_var_types.insert(var_name.clone(), simplify_ts_base_identifier(&ann));
                 } else if let Some(val) = child.child_by_field_name("value") {
                     if let Some(ctor_ty) = find_new_expression_type(val, bytes) {
-                        local_var_types.insert(var_name, ctor_ty);
+                        local_var_types.insert(var_name.clone(), ctor_ty);
                     }
                 }
+                if let Some(val) = child.child_by_field_name("value") {
+                    let unwrapped = unwrap_ts_await(val);
+                    let source_call = find_ts_call_callee(unwrapped, bytes);
+                    local_flows.push(LocalAssignFlow {
+                        target_var: var_name,
+                        source_call_line: source_call
+                            .as_ref()
+                            .map(|_| unwrapped.start_position().row + 1),
+                        source_call_method: source_call,
+                        source_expr: Some(parse_ts_extracted_arg(unwrapped, bytes)),
+                    });
+                }
+            }
+        }
+        "assignment_expression" => {
+            if let (Some(left), Some(right)) = (
+                node.child_by_field_name("left"),
+                node.child_by_field_name("right"),
+            ) {
+                let target_var = node_text(left, bytes).trim().to_string();
+                let unwrapped = unwrap_ts_await(right);
+                let source_call = find_ts_call_callee(unwrapped, bytes);
+                local_flows.push(LocalAssignFlow {
+                    target_var,
+                    source_call_line: source_call
+                        .as_ref()
+                        .map(|_| unwrapped.start_position().row + 1),
+                    source_call_method: source_call,
+                    source_expr: Some(parse_ts_extracted_arg(unwrapped, bytes)),
+                });
+            }
+        }
+        "return_statement" => {
+            let mut cursor = node.walk();
+            let expr_opt = node.named_children(&mut cursor).next();
+            if let Some(expr) = expr_opt {
+                let raw_expr = node_text(expr, bytes).trim().to_string();
+                let unwrapped = unwrap_ts_await(expr);
+                let returned_call_method = find_ts_call_callee(unwrapped, bytes);
+                let returned_ident = if unwrapped.kind() == "identifier" {
+                    Some(node_text(unwrapped, bytes).trim().to_string())
+                } else {
+                    None
+                };
+                return_flows.push(ReturnFlow {
+                    line: expr.start_position().row + 1,
+                    returned_call_method,
+                    returned_ident,
+                    raw_expr,
+                });
             }
         }
         "call_expression" => {
@@ -607,7 +843,86 @@ fn scan_ts_body(
 
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        scan_ts_body(child, bytes, local_var_types, calls);
+        scan_ts_body_with_flows(
+            child,
+            bytes,
+            local_var_types,
+            calls,
+            local_flows,
+            return_flows,
+        );
+    }
+}
+
+fn unwrap_ts_await(node: Node<'_>) -> Node<'_> {
+    if node.kind() == "await_expression" {
+        let mut cursor = node.walk();
+        let inner_opt = node.named_children(&mut cursor).next();
+        if let Some(inner) = inner_opt {
+            return inner;
+        }
+    }
+    node
+}
+
+fn find_ts_call_callee(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let n = unwrap_ts_await(node);
+    if n.kind() == "call_expression" {
+        if let Some(func) = n.child_by_field_name("function") {
+            let mut chain = Vec::new();
+            flatten_ts_member_expr(func, bytes, &mut chain);
+            return chain.pop();
+        }
+    }
+    None
+}
+
+fn parse_ts_extracted_arg(expr: Node<'_>, bytes: &[u8]) -> ExtractedArg {
+    let expr = unwrap_ts_await(expr);
+    let raw_expr = node_text(expr, bytes).trim().to_string();
+    let is_auth_claim = raw_expr.contains("req.user")
+        || raw_expr.contains("request.user")
+        || raw_expr.contains("currentUser")
+        || raw_expr.contains("userId");
+
+    let mut root_ident = None;
+    let mut member_path = Vec::new();
+    let mut constructed_type = None;
+    let mut constructor_args = Vec::new();
+
+    match expr.kind() {
+        "identifier" => {
+            root_ident = Some(raw_expr.clone());
+        }
+        "member_expression" => {
+            let mut chain = Vec::new();
+            flatten_ts_member_expr(expr, bytes, &mut chain);
+            if !chain.is_empty() {
+                root_ident = Some(chain.remove(0));
+                member_path = chain;
+            }
+        }
+        "new_expression" => {
+            if let Some(ctor) = expr.child_by_field_name("constructor") {
+                constructed_type = Some(simplify_ts_base_identifier(node_text(ctor, bytes)));
+            }
+            if let Some(arg_list) = expr.child_by_field_name("arguments") {
+                let mut cursor = arg_list.walk();
+                for arg in arg_list.named_children(&mut cursor) {
+                    constructor_args.push(parse_ts_extracted_arg(arg, bytes));
+                }
+            }
+        }
+        _ => {}
+    }
+
+    ExtractedArg {
+        raw_expr,
+        root_ident,
+        member_path,
+        constructed_type,
+        constructor_args,
+        is_auth_claim,
     }
 }
 
@@ -640,15 +955,18 @@ fn extract_ts_call(
 
     let mut arg_count = 0;
     let mut first_arg_constructed_type = None;
+    let mut args = Vec::new();
     if let Some(arg_list) = node.child_by_field_name("arguments") {
         let mut cursor = arg_list.walk();
         for arg in arg_list.named_children(&mut cursor) {
+            let parsed = parse_ts_extracted_arg(arg, bytes);
             if arg_count == 0 {
-                first_arg_constructed_type = find_new_expression_type(arg, bytes).or_else(|| {
+                first_arg_constructed_type = parsed.constructed_type.clone().or_else(|| {
                     let ident = node_text(arg, bytes).trim();
                     local_var_types.get(ident).cloned()
                 });
             }
+            args.push(parsed);
             arg_count += 1;
         }
     }
@@ -659,7 +977,7 @@ fn extract_ts_call(
         arg_count,
         first_arg_constructed_type,
         call_site_line: node.start_position().row + 1,
-        args: Vec::new(),
+        args,
     })
 }
 

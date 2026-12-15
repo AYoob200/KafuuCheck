@@ -1,10 +1,12 @@
 //! NestJS framework adapter (`FrameworkAdapter` implementation).
 
 use crate::error::{KafuuError, KafuuResult};
-use crate::model::{GuardInfo, GuardKind, HttpMethod, NodeRole};
+use crate::model::{
+    EndpointParameter, GuardInfo, GuardKind, HttpMethod, NodeRole, ParamLocation, RequestBodyMeta,
+};
 use crate::parser::{
-    ExtractedBusDispatch, ExtractedFile, ExtractedType, FrameworkAdapter, FrameworkKind,
-    RawEndpoint, SourceLanguage,
+    ExtractedBusDispatch, ExtractedFile, ExtractedMethod, ExtractedType, FrameworkAdapter,
+    FrameworkKind, RawEndpoint, SourceLanguage,
 };
 use std::collections::HashMap;
 use tree_sitter::Query;
@@ -184,6 +186,35 @@ fn enrich_nest_controllers(file: &mut ExtractedFile) {
             guards.extend(parse_nest_guards(dec));
         }
 
+        let requires_auth = guards.iter().any(|g| g.kind == GuardKind::Auth)
+            && !method
+                .decorators_or_attrs
+                .iter()
+                .any(|d| decorator_name(d) == "Public");
+        let tag = extract_api_tag(&method.decorators_or_attrs)
+            .or_else(|| extract_api_tag(&owner.decorators_or_attrs))
+            .unwrap_or_else(|| {
+                owner
+                    .name
+                    .strip_suffix("Controller")
+                    .unwrap_or(&owner.name)
+                    .to_string()
+            });
+        let api_op = extract_api_operation(&method.decorators_or_attrs);
+        let summary = api_op.0.or_else(|| method.doc_summary.clone());
+        let description = api_op.1.or_else(|| method.doc_description.clone());
+        let deprecated = api_op.2
+            || method
+                .decorators_or_attrs
+                .iter()
+                .any(|d| decorator_name(d) == "Deprecated");
+        let response_type = method
+            .raw_return_type
+            .as_deref()
+            .and_then(unwrap_ts_response_type)
+            .or_else(|| extract_api_response_type(&method.decorators_or_attrs));
+        let (parameters, request_body) = build_nest_params_and_body(method);
+
         method.inferred_role = NodeRole::Entry;
         for (http_method, method_route) in http_endpoints {
             file.raw_endpoints.push(RawEndpoint {
@@ -196,14 +227,14 @@ fn enrich_nest_controllers(file: &mut ExtractedFile) {
                 entry_node_id: method.node_id.clone(),
                 guards_and_middlewares: guards.clone(),
                 line: method.line,
-                tag: String::new(),
-                summary: None,
-                description: None,
-                deprecated: false,
-                requires_auth: false,
-                parameters: Vec::new(),
-                request_body: None,
-                response_type: None,
+                tag: tag.clone(),
+                summary: summary.clone(),
+                description: description.clone(),
+                deprecated,
+                requires_auth,
+                parameters: parameters.clone(),
+                request_body: request_body.clone(),
+                response_type: response_type.clone(),
             });
         }
     }
@@ -370,4 +401,185 @@ fn infer_nest_roles(file: &mut ExtractedFile) {
             method.inferred_role = NodeRole::Service;
         }
     }
+}
+
+fn extract_api_tag(decs: &[String]) -> Option<String> {
+    for dec in decs {
+        if decorator_name(dec) == "ApiTags" {
+            if let Some(inner) = decorator_args_inner(dec) {
+                if let Some(first) = inner.split(',').next().and_then(extract_string_literal) {
+                    return Some(first);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_api_operation(decs: &[String]) -> (Option<String>, Option<String>, bool) {
+    let mut summary = None;
+    let mut description = None;
+    let mut deprecated = false;
+    for dec in decs {
+        if decorator_name(dec) == "ApiOperation" {
+            if let Some(inner) = decorator_args_inner(dec) {
+                summary = extract_obj_string_prop(inner, "summary");
+                description = extract_obj_string_prop(inner, "description");
+                if inner.contains("deprecated: true") {
+                    deprecated = true;
+                }
+            }
+        }
+    }
+    (summary, description, deprecated)
+}
+
+fn extract_obj_string_prop(obj_inner: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}:");
+    let pos = obj_inner.find(&needle)?;
+    let rest = obj_inner[pos + needle.len()..].trim();
+    let quote = rest.chars().next()?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let after = &rest[1..];
+    let end = after.find(quote)?;
+    Some(after[..end].to_string())
+}
+
+fn extract_api_response_type(decs: &[String]) -> Option<String> {
+    for dec in decs {
+        if matches!(
+            decorator_name(dec),
+            "ApiOkResponse" | "ApiCreatedResponse" | "ApiResponse"
+        ) {
+            if let Some(inner) = decorator_args_inner(dec) {
+                if let Some(pos) = inner.find("type:") {
+                    let after = inner[pos + "type:".len()..].trim();
+                    let val = after.split([',', '}']).next().unwrap_or("").trim();
+                    if !val.is_empty() {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn unwrap_ts_response_type(raw: &str) -> Option<String> {
+    let mut cur = raw.trim();
+    if let Some(inner) = cur
+        .strip_prefix("Promise<")
+        .and_then(|s| s.strip_suffix('>'))
+    {
+        cur = inner.trim();
+    }
+    if cur.is_empty() || matches!(cur, "void" | "any" | "unknown" | "never") {
+        None
+    } else {
+        Some(cur.to_string())
+    }
+}
+
+fn build_nest_params_and_body(
+    method: &ExtractedMethod,
+) -> (Vec<EndpointParameter>, Option<RequestBodyMeta>) {
+    let mut parameters = Vec::new();
+    let mut request_body = None;
+
+    for (idx, param) in method.inputs.iter().enumerate() {
+        let attrs = method
+            .param_attrs
+            .get(idx)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let default_value = method.param_defaults.get(idx).cloned().flatten();
+        let base_type = param.type_name.trim();
+
+        let mut handled = false;
+        for dec in attrs {
+            let dname = decorator_name(dec);
+            let arg_str = decorator_args_inner(dec).and_then(extract_string_literal);
+            match dname {
+                "Param" => {
+                    let ext_name = arg_str.unwrap_or_else(|| param.name.clone());
+                    parameters.push(EndpointParameter {
+                        name: ext_name,
+                        code_param_name: param.name.clone(),
+                        location: ParamLocation::Path,
+                        type_name: base_type.to_string(),
+                        required: true,
+                        default_value: default_value.clone(),
+                        description: None,
+                        constraints: Vec::new(),
+                    });
+                    handled = true;
+                    break;
+                }
+                "Query" => {
+                    let ext_name = arg_str.unwrap_or_else(|| param.name.clone());
+                    parameters.push(EndpointParameter {
+                        name: ext_name,
+                        code_param_name: param.name.clone(),
+                        location: ParamLocation::Query,
+                        type_name: base_type.to_string(),
+                        required: !param.is_optional,
+                        default_value: default_value.clone(),
+                        description: None,
+                        constraints: Vec::new(),
+                    });
+                    handled = true;
+                    break;
+                }
+                "Headers" => {
+                    let ext_name = arg_str.unwrap_or_else(|| param.name.clone());
+                    parameters.push(EndpointParameter {
+                        name: ext_name,
+                        code_param_name: param.name.clone(),
+                        location: ParamLocation::Header,
+                        type_name: base_type.to_string(),
+                        required: !param.is_optional,
+                        default_value: default_value.clone(),
+                        description: None,
+                        constraints: Vec::new(),
+                    });
+                    handled = true;
+                    break;
+                }
+                "Body" => {
+                    request_body = Some(RequestBodyMeta {
+                        content_type: "application/json".to_string(),
+                        dto_type_name: Some(base_type.to_string()),
+                        code_param_name: Some(param.name.clone()),
+                        required: !param.is_optional,
+                        json_schema: None,
+                        sample_json: None,
+                    });
+                    handled = true;
+                    break;
+                }
+                "UploadedFile" | "UploadedFiles" => {
+                    request_body = Some(RequestBodyMeta {
+                        content_type: "multipart/form-data".to_string(),
+                        dto_type_name: Some(base_type.to_string()),
+                        code_param_name: Some(param.name.clone()),
+                        required: !param.is_optional,
+                        json_schema: None,
+                        sample_json: None,
+                    });
+                    handled = true;
+                    break;
+                }
+                "Req" | "Request" | "Res" | "Response" | "CurrentUser" => {
+                    handled = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let _ = handled;
+    }
+
+    (parameters, request_body)
 }
