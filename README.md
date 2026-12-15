@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="KafuuCheck Logo" width="140" />
+<img src="assets/logo.png" alt="kafuu Logo" width="140" />
 
-# KafuuCheck
+# kafuu
 
-**A zero-injection, deterministic backend inspector, call-graph mapper, and 4-pillar readiness evaluator for C# / ASP.NET Core and TypeScript / NestJS APIs.**
+**A zero-injection, deterministic backend API Studio, Data-Flow Inspector, and 4-pillar readiness evaluator for C# / ASP.NET Core and TypeScript / NestJS APIs.**
 
 [![Rust](https://img.shields.io/badge/Rust-1.78%2B-orange?logo=rust)](https://www.rust-lang.org/)
 [![Edition](https://img.shields.io/badge/Edition-2021-blue)](https://doc.rust-lang.org/edition-guide/)
@@ -18,7 +18,7 @@
 
 ## About The Project
 
-KafuuCheck bridges static source-code analysis with live runtime HTTP verification in a single native Rust binary. Without requiring code instrumentation or external runtimes, it extracts endpoint call chains from backend repositories, links them to OpenAPI 3.x schemas or baseline response snapshots, probes live endpoints, and produces deterministic readiness verdicts and SARIF reports.
+kafuu bridges static source-code analysis with live interactive HTTP testing and cross-function data-flow inspection in a single native Rust binary. Without requiring code instrumentation or external runtimes, it extracts endpoint contracts and DTO schemas directly from source code, traces how request parameters and payloads flow across functions, executes interactive API tests, and produces deterministic readiness verdicts and SARIF reports.
 
 ### Key Features
 
@@ -27,22 +27,23 @@ KafuuCheck bridges static source-code analysis with live runtime HTTP verificati
 - **Contract Validation & Baseline Snapshots:** Supports OpenAPI 3.0.x / 3.1.x (JSON & YAML) with cycle-safe `$ref` and `nullable` normalization, plus automatic local JSON Schema snapshot inference (`.kafuu/snapshots/`).
 - **Warmed HTTP Probing & Safe Scoped Fuzzing:** Runs unmeasured warmup requests followed by timed samples to compute median (`p50`) latency and payload byte size, with opt-in, route-excluded sequential edge-case fuzzing and stack-trace / SQL leak detection.
 - **Deterministic 4-Pillar Readiness Scorecard:** Evaluates `ContractAccuracy`, `LatencyThreshold`, `PayloadEfficiency`, and `ErrorPredictability` into `Pass`, `Warning`, `Fail`, or `Skipped`—strictly decoupled from static architecture lints.
-- **Three Execution Surfaces in One Binary (`kafuucheck`):**
-  - `check` — Headless CLI/CI gate with `table`, `json`, and OASIS `sarif` v2.1.0 exporters.
-  - `serve` — Local `axum` HTTP (`POST /rpc`) + WebSocket (`GET /ws`) JSON-RPC 2.0 server with an embedded Web UI (`rust-embed`).
+- **Four Execution Surfaces in One Binary (`kafuu`):**
+  - `serve` — Local `axum` HTTP (`POST /rpc`) + WebSocket (`GET /ws`) JSON-RPC 2.0 server with the embedded offline **API & Data-Flow Studio** (`rust-embed`).
+  - `check` — Headless CLI/CI gate with `table`, `json`, OASIS `sarif` v2.1.0, and `--show-calls` / `--show-flow` call & data-flow trees.
+  - `openapi` — Export a code-inferred OpenAPI `3.1.0` JSON specification directly from source code.
   - `--stdio` — LSP `Content-Length`-framed JSON-RPC 2.0 sidecar over `stdin`/`stdout` with logs isolated to `stderr`.
 
 ---
 
 ## Architecture & Tech Stack
 
-KafuuCheck is structured as a two-crate Cargo workspace separating pure analysis logic from transport hosts:
+kafuu is structured as a two-crate Cargo workspace separating pure analysis logic from transport hosts:
 
 ```text
 KafuuCheck/
 ├── crates/
 │   ├── kafuu-core/    # Pure, transport-agnostic engine library (`WorkspaceEngine`)
-│   └── kafuu-cli/     # Unified `kafuucheck` binary (`check`, `serve`, `--stdio`)
+│   └── kafuu-cli/     # Unified `kafuu` binary (`serve`, `check`, `openapi`, `--stdio`)
 ├── ui/dist/           # Embedded offline-capable Web UI shell (`rust-embed`)
 └── kafuu.example.toml # Documented configuration template
 ```
@@ -93,7 +94,7 @@ chmod +x kafuucheck-linux-x86_64
    ```bash
    cargo build --release -p kafuu-cli
    ```
-   The compiled binary is written to `target/release/kafuucheck` (or `target/release/kafuucheck.exe` on Windows).
+   The compiled binary is written to `target/release/kafuu` (or `target/release/kafuu.exe` on Windows). Or install it globally with `cargo install --path crates/kafuu-cli`.
 
 3. Verify the workspace test suite (100% offline using local `wiremock` and `axum` listeners):
    ```bash
@@ -142,7 +143,7 @@ cargo run -p kafuu-cli -- check \
   --openapi openapi.json \
   --fuzz \
   --format sarif \
-  --output kafuucheck.sarif
+  --output kafuu.sarif
 ```
 
 **Exit Codes:**
@@ -150,9 +151,15 @@ cargo run -p kafuu-cli -- check \
 - `1`: One or more endpoints failed (or warned under `--fail-on-warn`).
 - `2`: Operational or setup error (invalid workspace, `kafuu.toml` error, invalid OpenAPI spec, unknown `--endpoint`, or unreachable `--base-url`).
 
-### 2. Local Web UI & HTTP/WebSocket Server (`kafuucheck serve`)
+### 2. Local Web UI & HTTP/WebSocket Server (`kafuu serve`)
 
-Start the single-binary inspector server and pre-index a workspace:
+Start the single-binary Studio server (auto-detects project port & opens the browser):
+
+```bash
+kafuu serve --workspace crates/kafuu-core/tests/fixtures/aspnet_sample
+```
+
+Or bind an explicit port with `cargo run`:
 
 ```bash
 cargo run -p kafuu-cli -- serve \
@@ -162,12 +169,12 @@ cargo run -p kafuu-cli -- serve \
 ```
 
 Open `http://127.0.0.1:7070` in your browser, or query the endpoints directly:
-- `GET /` — Embedded Web UI inspector
+- `GET /` — Embedded API & Data-Flow Studio UI
 - `GET /health` — Server health check
 - `POST /rpc` — JSON-RPC 2.0 over HTTP
 - `GET /ws` — Full-duplex JSON-RPC 2.0 over WebSocket
 
-### 3. IDE Sidecar Mode (`kafuucheck --stdio`)
+### 3. IDE Sidecar Mode (`kafuu --stdio`)
 
 ```bash
 cargo run -p kafuu-cli -- --stdio
@@ -217,7 +224,7 @@ Contributions are welcome. Before opening a pull request, ensure formatting, lin
 3. Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
 4. Commit your changes and open a Pull Request.
 
-Distributed under the **MIT License**. See `LICENSE` for more information *(or `[TODO: Add LICENSE file to repository root]` if not yet added)*.
+Distributed under the **MIT License**. See [LICENSE](./LICENSE) for the full text.
 
 ---
 
