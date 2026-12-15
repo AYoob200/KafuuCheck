@@ -273,6 +273,11 @@ impl SymbolTable {
         })
     }
 
+    /// Returns the extracted AST method metadata for `node_id`, if it is workspace user code.
+    pub fn extracted_method(&self, node_id: &str) -> Option<&ExtractedMethod> {
+        self.extracted_methods.get(node_id)
+    }
+
     /// Resolves all call sites originating from `caller_id` (Pass 2).
     pub fn resolve_calls_for_node(&self, caller_id: &str) -> Vec<ResolvedCall> {
         let Some(caller_extracted) = self.extracted_methods.get(caller_id) else {

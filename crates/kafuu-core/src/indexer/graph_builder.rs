@@ -132,6 +132,18 @@ impl WorkspaceGraph {
         })
     }
 
+    /// Extracts a `FunctionMap` and populates its cross-function `DataFlowGraph`.
+    pub fn extract_function_map_with_dataflow(
+        &self,
+        endpoint: &EndpointMeta,
+        symbol_table: &SymbolTable,
+    ) -> KafuuResult<FunctionMap> {
+        let mut map = self.build_function_map(endpoint)?;
+        map.data_flow =
+            crate::indexer::dataflow_builder::build_endpoint_dataflow(endpoint, &map, symbol_table);
+        Ok(map)
+    }
+
     fn dfs_subgraph(
         &self,
         from_idx: NodeIndex,
