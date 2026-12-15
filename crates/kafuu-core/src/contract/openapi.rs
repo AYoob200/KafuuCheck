@@ -89,12 +89,6 @@ impl OpenApiCatalog {
                 ))
             })?;
 
-        if let Some(swagger_ver) = root_doc.get("swagger").and_then(Value::as_str) {
-            return Err(KafuuError::Contract(format!(
-                "Swagger {swagger_ver} detected; please provide OpenAPI 3.x"
-            )));
-        }
-
         let Some(openapi_ver) = root_doc.get("openapi").and_then(Value::as_str) else {
             return Err(KafuuError::Contract(format!(
                 "OpenAPI spec '{source}' missing 'openapi' version field"
@@ -238,15 +232,10 @@ impl OpenApiCatalog {
         }
     }
 
-    /// Probes common live Swagger/OpenAPI endpoints on `base_url` with a short timeout.
+    /// Probes common live OpenAPI endpoints on `base_url` with a short timeout.
     pub async fn try_discover_live(base_url: &str, timeout_ms: u64) -> Option<Self> {
         let base = base_url.trim_end_matches('/');
-        let candidates = [
-            "/swagger/v1/swagger.json",
-            "/openapi.json",
-            "/api-docs-json",
-            "/v3/api-docs",
-        ];
+        let candidates = ["/openapi.json", "/api-docs-json", "/v3/api-docs"];
         for path in candidates {
             let url = format!("{base}{path}");
             if let Ok(catalog) = Self::load_from_source(Path::new("."), &url, timeout_ms).await {

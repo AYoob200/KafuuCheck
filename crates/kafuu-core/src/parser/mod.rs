@@ -253,7 +253,7 @@ pub struct RawEndpoint {
     pub guards_and_middlewares: Vec<GuardInfo>,
     /// 1-based line number of the endpoint handler.
     pub line: usize,
-    /// Swagger grouping tag.
+    /// Endpoint grouping tag.
     pub tag: String,
     /// Short operation summary.
     pub summary: Option<String>,

@@ -13,12 +13,7 @@ use snapshot::load_snapshot;
 use std::collections::HashMap;
 use std::path::Path;
 
-const AUTO_OPENAPI_CANDIDATES: &[&str] = &[
-    "openapi.json",
-    "openapi.yaml",
-    "openapi.yml",
-    "swagger.json",
-];
+const AUTO_OPENAPI_CANDIDATES: &[&str] = &["openapi.json", "openapi.yaml", "openapi.yml"];
 
 /// Resolves expected response contracts using OpenAPI > Snapshot > CodeInference priority.
 #[derive(Debug, Clone)]

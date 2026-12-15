@@ -22,7 +22,7 @@ use evaluator::rules::compute_readiness_scorecard;
 use indexer::graph_builder::WorkspaceGraph;
 use indexer::symbol_table::SymbolTable;
 use model::{
-    ArchViolation, DtoSchema, EndpointMeta, EndpointSwaggerSpec, ExpectedContract, FunctionMap,
+    ArchViolation, DtoSchema, EndpointMeta, EndpointSpec, ExpectedContract, FunctionMap,
     HttpExecutionResult, InteractiveRequest, ProbeMetrics, ReadinessScorecard, RequestEcho,
     SourceLine, SourceSnippet,
 };
@@ -194,8 +194,8 @@ impl WorkspaceEngine {
         schemas
     }
 
-    /// Returns the complete Swagger-ready specification for a single endpoint.
-    pub async fn get_swagger_spec(&self, endpoint_id: &str) -> KafuuResult<EndpointSwaggerSpec> {
+    /// Returns the complete API specification for a single endpoint.
+    pub async fn get_endpoint_spec(&self, endpoint_id: &str) -> KafuuResult<EndpointSpec> {
         let mut endpoint = self.get_endpoint(endpoint_id)?.clone();
         let mut resolver = ContractResolver::load(&self.workspace_root, &self.config).await?;
         resolver.register_code_inferred(&self.symbol_table.endpoints, &self.dto_index);
@@ -227,7 +227,7 @@ impl WorkspaceEngine {
         };
         let default_curl = build_curl_command(&default_echo, true);
 
-        Ok(EndpointSwaggerSpec {
+        Ok(EndpointSpec {
             endpoint,
             request_schema,
             sample_request_body,
@@ -252,7 +252,7 @@ impl WorkspaceEngine {
         )
     }
 
-    /// Executes a single-shot interactive Swagger HTTP request with contract diffing and live flow trace.
+    /// Executes a single-shot interactive HTTP request with contract diffing and live flow trace.
     pub async fn execute_interactive(
         &self,
         execution_id: u64,

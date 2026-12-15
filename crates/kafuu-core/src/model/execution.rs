@@ -1,4 +1,4 @@
-//! Interactive Swagger HTTP execution, auth presets, Swagger specs, and source snippet models.
+//! Interactive HTTP execution, auth presets, endpoint specs, and source snippet models.
 
 use crate::model::contract::{DiffResult, ExpectedContract};
 use crate::model::dataflow::LiveFlowTrace;
@@ -36,7 +36,7 @@ pub enum AuthPreset {
     },
 }
 
-/// Request body payload format for interactive Swagger execution.
+/// Request body payload format for interactive HTTP execution.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BodyPayload {
@@ -66,7 +66,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Interactive single-shot HTTP execution request sent from Swagger Studio or RPC clients.
+/// Interactive single-shot HTTP execution request sent from the Studio or RPC clients.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct InteractiveRequest {
@@ -144,10 +144,10 @@ pub struct HttpExecutionResult {
     pub flow_trace: Option<LiveFlowTrace>,
 }
 
-/// Complete Swagger-ready specification for a single endpoint.
+/// Complete API specification for a single endpoint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EndpointSwaggerSpec {
+pub struct EndpointSpec {
     /// Enriched endpoint metadata.
     pub endpoint: EndpointMeta,
     /// Compiled JSON Schema for the request body, if applicable.

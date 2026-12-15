@@ -21,8 +21,8 @@ pub use endpoint::{
     RequestBodyMeta,
 };
 pub use execution::{
-    AuthPreset, BodyPayload, EndpointSwaggerSpec, HttpExecutionResult, InteractiveRequest,
-    RequestEcho, SourceLine, SourceSnippet,
+    AuthPreset, BodyPayload, EndpointSpec, HttpExecutionResult, InteractiveRequest, RequestEcho,
+    SourceLine, SourceSnippet,
 };
 pub use graph::{
     CallEdge, DispatchKind, EdgeConfidence, FunctionMap, FunctionNode, MapConfidenceSummary,

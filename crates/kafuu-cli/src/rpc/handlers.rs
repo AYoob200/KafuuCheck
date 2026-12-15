@@ -381,14 +381,14 @@ impl RpcSession {
                     }
                 }
             }
-            "swagger/getEndpointSpec" => {
+            "api/getEndpointSpec" => {
                 let params: EndpointIdParams = match serde_json::from_value(request.params) {
                     Ok(p) => p,
                     Err(e) => {
                         return serde_json::to_string(&RpcResponse::error(
                             id,
                             INVALID_PARAMS,
-                            format!("invalid swagger/getEndpointSpec params: {e}"),
+                            format!("invalid api/getEndpointSpec params: {e}"),
                         ))
                         .ok();
                     }
@@ -399,7 +399,7 @@ impl RpcSession {
                 };
                 match engine_opt {
                     None => RpcResponse::from_kafuu_error(id, KafuuError::WorkspaceNotIndexed),
-                    Some(engine) => match engine.get_swagger_spec(&params.endpoint_id).await {
+                    Some(engine) => match engine.get_endpoint_spec(&params.endpoint_id).await {
                         Ok(spec) => match serde_json::to_value(spec) {
                             Ok(val) => RpcResponse::success(id, val),
                             Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
@@ -408,7 +408,7 @@ impl RpcSession {
                     },
                 }
             }
-            "swagger/listSchemas" => {
+            "api/listSchemas" => {
                 let guard = self.state.read().await;
                 match &guard.engine {
                     None => RpcResponse::from_kafuu_error(id, KafuuError::WorkspaceNotIndexed),

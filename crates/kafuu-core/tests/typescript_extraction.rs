@@ -101,7 +101,7 @@ fn extracts_nestjs_sample_controllers_guards_di_cqrs_and_roles() {
 }
 
 #[test]
-fn extracts_v2_nestjs_swagger_params_dtos_enums_and_dataflow() {
+fn extracts_v2_nestjs_api_params_dtos_enums_and_dataflow() {
     use kafuu_core::model::{FieldConstraint, ParamLocation};
     use kafuu_core::parser::TypeKind;
 

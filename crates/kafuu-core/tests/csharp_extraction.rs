@@ -111,7 +111,7 @@ fn extracts_aspnet_sample_controllers_minimal_apis_mediatr_and_roles() {
 }
 
 #[test]
-fn extracts_v2_swagger_params_dtos_enums_and_dataflow_ast() {
+fn extracts_v2_api_params_dtos_enums_and_dataflow_ast() {
     use kafuu_core::model::{FieldConstraint, ParamLocation};
     use kafuu_core::parser::TypeKind;
 

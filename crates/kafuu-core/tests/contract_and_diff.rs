@@ -74,12 +74,12 @@ async fn loads_openapi_from_live_wiremock_url() {
 
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/swagger/v1/swagger.json"))
+        .and(path("/openapi.json"))
         .respond_with(ResponseTemplate::new(200).set_body_string(spec_json))
         .mount(&server)
         .await;
 
-    let url = format!("{}/swagger/v1/swagger.json", server.uri());
+    let url = format!("{}/openapi.json", server.uri());
     let catalog = OpenApiCatalog::load_from_source(&samples_dir, &url, 5000)
         .await
         .expect("HTTP OpenAPI load should succeed");
@@ -248,12 +248,12 @@ async fn code_first_schema_synthesis_openapi_31_export_and_3_tier_resolution() {
     // Live OpenAPI discovery via wiremock
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/swagger/v1/swagger.json"))
+        .and(path("/openapi.json"))
         .respond_with(ResponseTemplate::new(200).set_body_json(&exported))
         .mount(&server)
         .await;
     let discovered = OpenApiCatalog::try_discover_live(&server.uri(), 1000)
         .await
-        .expect("live swagger discovery");
+        .expect("live openapi discovery");
     assert!(discovered.get_operation("POST:/api/orders").is_some());
 }

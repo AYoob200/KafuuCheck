@@ -91,7 +91,7 @@ async function selectEndpoint(endpointId) {
   document.getElementById('endpoint-detail').classList.remove('hidden');
 
   const [spec, flowMap] = await Promise.all([
-    rpcCall('swagger/getEndpointSpec', { endpointId }),
+    rpcCall('api/getEndpointSpec', { endpointId }),
     rpcCall('flow/getDataFlow', { endpointId }),
   ]);
   window.KafuuState.currentSpec = spec;
@@ -107,7 +107,7 @@ async function selectEndpoint(endpointId) {
   document.getElementById('ep-auth-badge').classList.toggle('hidden', !ep.requiresAuth);
   document.getElementById('ep-deprecated-badge').classList.toggle('hidden', !ep.deprecated);
 
-  if (window.renderSwaggerTab) window.renderSwaggerTab(spec);
+  if (window.renderConsoleTab) window.renderConsoleTab(spec);
   if (window.renderDataFlowTab) window.renderDataFlowTab(flowMap, window.KafuuState.lastExecution);
   refreshHistory();
 }
@@ -199,7 +199,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   document.getElementById('btn-schemas').addEventListener('click', async () => {
-    const schemas = await rpcCall('swagger/listSchemas', {});
+    const schemas = await rpcCall('api/listSchemas', {});
     const html = schemas.map((s) => `
       <div class="card">
         <div class="row-between"><strong>${escHtml(s.name)}</strong><span class="badge">${escHtml(s.kind)}</span></div>

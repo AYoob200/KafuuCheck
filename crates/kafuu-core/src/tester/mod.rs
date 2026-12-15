@@ -1,4 +1,4 @@
-//! Live HTTP probing, fixture substitution, interactive Swagger execution, and scoped edge-case fuzzing.
+//! Live HTTP probing, fixture substitution, interactive HTTP execution, and scoped edge-case fuzzing.
 
 pub mod curl_builder;
 pub mod edge_cases;

@@ -101,7 +101,7 @@ pub struct GuardInfo {
     pub arguments: Vec<String>,
 }
 
-/// Location of an HTTP request parameter in a Swagger operation.
+/// Location of an HTTP request parameter in an API operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ParamLocation {
@@ -180,7 +180,7 @@ pub struct EndpointMeta {
     pub file_path: String,
     /// 1-based line number of the endpoint handler declaration.
     pub line: usize,
-    /// Swagger grouping tag (e.g., `"Orders"`, `"Auth"`).
+    /// Endpoint grouping tag (e.g., `"Orders"`, `"Auth"`).
     #[serde(default)]
     pub tag: String,
     /// Short operation summary from doc comments or `@ApiOperation`.

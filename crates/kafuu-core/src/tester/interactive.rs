@@ -1,4 +1,4 @@
-//! Single-shot interactive Swagger HTTP executor.
+//! Single-shot interactive HTTP executor.
 
 use crate::config::UndocumentedFieldPolicy;
 use crate::error::{KafuuError, KafuuResult};

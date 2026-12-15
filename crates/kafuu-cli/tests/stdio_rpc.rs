@@ -279,7 +279,7 @@ public class OrdersController : ControllerBase
 }
 
 #[tokio::test]
-async fn stdio_rpc_serves_v2_swagger_openapi_execute_history_dataflow_and_path_jailed_snippet() {
+async fn stdio_rpc_serves_v2_api_openapi_execute_history_dataflow_and_path_jailed_snippet() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -306,10 +306,10 @@ async fn stdio_rpc_serves_v2_swagger_openapi_execute_history_dataflow_and_path_j
         r#"{{"jsonrpc":"2.0","id":1,"method":"workspace/index","params":{{"workspacePath":"{workspace_str}"}}}}"#
     )));
     payload.extend_from_slice(&frame_message(
-        r#"{"jsonrpc":"2.0","id":2,"method":"swagger/listSchemas","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"api/listSchemas","params":{}}"#,
     ));
     payload.extend_from_slice(&frame_message(
-        r#"{"jsonrpc":"2.0","id":3,"method":"swagger/getEndpointSpec","params":{"endpointId":"POST:/api/orders"}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"api/getEndpointSpec","params":{"endpointId":"POST:/api/orders"}}"#,
     ));
     payload.extend_from_slice(&frame_message(
         r#"{"jsonrpc":"2.0","id":4,"method":"contract/exportOpenApi","params":{"title":"Test","version":"2.0.0"}}"#,
@@ -358,11 +358,11 @@ async fn stdio_rpc_serves_v2_swagger_openapi_execute_history_dataflow_and_path_j
     let frames = parse_all_frames(&output.stdout);
     assert_eq!(frames.len(), 10);
 
-    // 2: swagger/listSchemas
+    // 2: api/listSchemas
     assert!(frames[1]["result"]
         .as_array()
         .is_some_and(|a| !a.is_empty()));
-    // 3: swagger/getEndpointSpec
+    // 3: api/getEndpointSpec
     assert_eq!(
         frames[2]["result"]["endpoint"]["endpointId"],
         "POST:/api/orders"

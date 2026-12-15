@@ -1,5 +1,5 @@
-window.renderSwaggerTab = function renderSwaggerTab(spec) {
-  const container = document.getElementById('tab-swagger');
+window.renderConsoleTab = function renderConsoleTab(spec) {
+  const container = document.getElementById('tab-console');
   const ep = spec.endpoint;
 
   const paramsHtml = ep.parameters.length
