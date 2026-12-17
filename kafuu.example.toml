@@ -39,3 +39,10 @@ forbid_calls = [
 
 [architecture.role_overrides]
 "**/Repositories/**" = "dataAccess"
+
+[share]
+# Optional explicit path to the `cloudflared` executable (defaults to searching PATH).
+# cloudflared_path = "C:\\Program Files (x86)\\cloudflared\\cloudflared.exe"
+default_read_only = false
+require_token = true
+startup_timeout_secs = 20

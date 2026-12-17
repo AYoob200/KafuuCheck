@@ -1136,13 +1136,14 @@ dependencies = [
 
 [[package]]
 name = "kafuu-cli"
-version = "0.2.2"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
  "axum",
  "clap",
  "futures-util",
+ "getrandom 0.2.17",
  "kafuu-core",
  "mime_guess",
  "predicates",
@@ -1162,7 +1163,7 @@ dependencies = [
 
 [[package]]
 name = "kafuu-core"
-version = "0.2.2"
+version = "2.3.0"
 dependencies = [
  "globset",
  "ignore",
