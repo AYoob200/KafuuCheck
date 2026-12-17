@@ -4,6 +4,8 @@ use kafuu_cli::check_cmd::{
 };
 use kafuu_cli::rpc;
 use kafuu_cli::rpc::handlers::RpcSession;
+use kafuu_cli::rpc::server::ServeOptions;
+use kafuu_core::model::ShareTarget;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -34,6 +36,21 @@ struct Cli {
     command: Option<Commands>,
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ShareTargetArg {
+    Studio,
+    Api,
+}
+
+impl From<ShareTargetArg> for ShareTarget {
+    fn from(val: ShareTargetArg) -> Self {
+        match val {
+            ShareTargetArg::Studio => Self::Studio,
+            ShareTargetArg::Api => Self::Api,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Run HTTP + WebSocket JSON-RPC server with embedded Web UI
@@ -50,6 +67,24 @@ enum Commands {
         /// Do not automatically open the Web UI in the default browser
         #[arg(long)]
         no_open: bool,
+        /// Start an ephemeral Cloudflare Quick Tunnel to share this session
+        #[arg(long)]
+        share: bool,
+        /// What to expose via the Quick Tunnel (studio UI+proxy or target API directly)
+        #[arg(long, value_enum, default_value_t = ShareTargetArg::Studio)]
+        share_target: ShareTargetArg,
+        /// Custom access token/PIN for remote visitors (auto-generated if omitted)
+        #[arg(long)]
+        share_token: Option<String>,
+        /// Disable token/PIN authentication for remote visitors (unsafe)
+        #[arg(long, conflicts_with = "share_token")]
+        share_no_auth: bool,
+        /// Restrict remote visitors to read-only operations (blocks source snippets and mutating requests)
+        #[arg(long)]
+        share_read_only: bool,
+        /// Explicit path to the `cloudflared` executable
+        #[arg(long)]
+        cloudflared_bin: Option<PathBuf>,
     },
     /// Run headless readiness check against a workspace
     Check {
@@ -121,11 +156,28 @@ async fn main() -> ExitCode {
             workspace,
             config,
             no_open,
+            share,
+            share_target,
+            share_token,
+            share_no_auth,
+            share_read_only,
+            cloudflared_bin,
         }) => {
             eprintln!("{CLI_LOGO}");
-            if let Err(err) =
-                rpc::server::run_serve_command(&host, port, Some(workspace), config, !no_open).await
-            {
+            let opts = ServeOptions {
+                host,
+                port,
+                workspace: Some(workspace),
+                config,
+                open_browser: !no_open,
+                share,
+                share_target: share_target.into(),
+                share_token,
+                share_no_auth,
+                share_read_only,
+                cloudflared_bin,
+            };
+            if let Err(err) = rpc::server::run_serve_command(opts).await {
                 tracing::error!(error = %err, "serve command failed");
                 return ExitCode::from(2);
             }
