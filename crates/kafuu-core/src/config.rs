@@ -25,6 +25,8 @@ pub struct KafuuConfig {
     pub thresholds: ThresholdsConfig,
     /// Optional static architecture boundary rules and role overrides.
     pub architecture: ArchitectureSection,
+    /// Optional Cloudflare Quick Tunnel sharing defaults.
+    pub share: ShareConfig,
 }
 
 /// Project-level framework selection settings.
@@ -180,6 +182,31 @@ pub struct ForbiddenCallRule {
     pub to: NodeRole,
 }
 
+/// Optional Cloudflare Quick Tunnel sharing configuration (`[share]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShareConfig {
+    /// Optional explicit path to the `cloudflared` executable (defaults to `PATH` lookup).
+    pub cloudflared_path: Option<String>,
+    /// Default read-only restriction for remote shared sessions.
+    pub default_read_only: bool,
+    /// Require an ephemeral access token/PIN for remote visitors by default.
+    pub require_token: bool,
+    /// Maximum seconds to wait for Cloudflare to assign a `*.trycloudflare.com` URL (`>= 5`).
+    pub startup_timeout_secs: u64,
+}
+
+impl Default for ShareConfig {
+    fn default() -> Self {
+        Self {
+            cloudflared_path: None,
+            default_read_only: false,
+            require_token: true,
+            startup_timeout_secs: 20,
+        }
+    }
+}
+
 /// Expands `${VAR_NAME}` and `${VAR_NAME:-fallback}` placeholders using `lookup`.
 ///
 /// Fails with `KafuuError::Config` if a variable has no fallback and `lookup` returns `None`.
@@ -242,6 +269,9 @@ impl KafuuConfig {
         for val in config.fixtures.params.values_mut() {
             *val = expand_env_vars_with(val, &lookup)?;
         }
+        if let Some(ref bin_path) = config.share.cloudflared_path {
+            config.share.cloudflared_path = Some(expand_env_vars_with(bin_path, &lookup)?);
+        }
 
         config.validate()?;
         Ok(config)
@@ -268,6 +298,11 @@ impl KafuuConfig {
         if self.thresholds.max_payload_kb < 1 {
             return Err(KafuuError::Config(
                 "thresholds.max_payload_kb must be >= 1".to_string(),
+            ));
+        }
+        if self.share.startup_timeout_secs < 5 {
+            return Err(KafuuError::Config(
+                "share.startup_timeout_secs must be >= 5".to_string(),
             ));
         }
         if !matches!(
@@ -571,5 +606,37 @@ latency_warn_median_ms = 500
         .unwrap();
         let nest_cfg = KafuuConfig::load_for_workspace(nest_dir.path(), None).unwrap();
         assert_eq!(nest_cfg.server.base_url, "http://127.0.0.1:4100");
+    }
+
+    #[test]
+    fn share_config_parses_defaults_expands_env_and_validates_timeout() {
+        let default_cfg = KafuuConfig::from_toml_str_with_env("", |_| None).unwrap();
+        assert_eq!(default_cfg.share, ShareConfig::default());
+        assert!(default_cfg.share.require_token);
+        assert!(!default_cfg.share.default_read_only);
+        assert_eq!(default_cfg.share.startup_timeout_secs, 20);
+
+        let toml = r#"
+[share]
+cloudflared_path = "${CF_BIN:-/usr/local/bin/cloudflared}"
+default_read_only = true
+require_token = false
+startup_timeout_secs = 15
+"#;
+        let parsed = KafuuConfig::from_toml_str_with_env(toml, |_| None).unwrap();
+        assert_eq!(
+            parsed.share.cloudflared_path.as_deref(),
+            Some("/usr/local/bin/cloudflared")
+        );
+        assert!(parsed.share.default_read_only);
+        assert!(!parsed.share.require_token);
+        assert_eq!(parsed.share.startup_timeout_secs, 15);
+
+        let invalid_toml = r#"
+[share]
+startup_timeout_secs = 2
+"#;
+        let err = KafuuConfig::from_toml_str_with_env(invalid_toml, |_| None).unwrap_err();
+        assert!(matches!(err, KafuuError::Config(_)));
     }
 }

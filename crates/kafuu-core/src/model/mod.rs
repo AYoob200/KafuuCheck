@@ -7,6 +7,7 @@ pub mod endpoint;
 pub mod execution;
 pub mod graph;
 pub mod scorecard;
+pub mod share;
 
 pub use contract::{
     ContractIssue, ContractIssueKind, ContractSource, DiffResult, ExpectedContract,
@@ -32,3 +33,4 @@ pub use scorecard::{
     ArchViolation, EdgeCaseProbeOutcome, PillarEvaluation, PillarName, ProbeMetrics,
     ReadinessScorecard, Verdict,
 };
+pub use share::{ShareStartOptions, ShareTarget, TunnelStatus};
