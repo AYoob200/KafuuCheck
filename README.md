@@ -60,7 +60,7 @@ KafuuCheck/
 
 ## Download
 
-**Latest Release:** [`v2.3.0`](https://github.com/AYoob200/KafuuCheck/releases/tag/v2.3.0) — Prebuilt binaries for Windows and Linux are published on [GitHub Releases](https://github.com/AYoob200/KafuuCheck/releases/latest):
+**Latest Release:** [`v2.4.0`](https://github.com/AYoob200/KafuuCheck/releases/tag/v2.4.0) — Prebuilt binaries for Windows and Linux are published on [GitHub Releases](https://github.com/AYoob200/KafuuCheck/releases/latest):
 
 - **Windows (x86_64):** [kafuucheck-windows-x86_64.exe](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-windows-x86_64.exe)
 - **Linux (x86_64 binary):** [kafuucheck-linux-x86_64](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-linux-x86_64)
@@ -175,6 +175,12 @@ kafuu serve --workspace /path/to/your-backend --share --share-target api
 ```
 
 You can also start, copy, and stop Quick Tunnels on demand using the **Share** button in the Studio topbar. The tunnel automatically shuts down when `kafuu serve` exits.
+
+#### Live Execution Path ("Hide Unreached") & Per-Function Timing
+
+After running a request in **Try It Out**, switch to **Data-Flow & Call Graph**:
+- **Zero-Injection Mode (Default):** Click **Hide Unreached** to hide untaken branches (`NotFound`, `Failure`, etc.), view `#1`/`#2`/`#3` step order numbers, and inspect branch outcomes with zero backend changes.
+- **Exact Per-Function Timing (Opt-In):** `kafuu serve` exposes a built-in local OTLP/HTTP JSON collector at `POST /v1/traces` (and parses W3C `Server-Timing` headers directly from HTTP responses). Point your local backend's `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to `http://127.0.0.1:<port>/v1/traces` (or click **⏱ Timing Setup** in the Data-Flow toolbar) to see exact **Inclusive ms**, **Self ms**, and **`%` latency bars** on every function node.
 
 Or bind an explicit port with `cargo run`:
 

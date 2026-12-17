@@ -430,3 +430,13 @@ textarea.code-editor { font-family: var(--font-mono); min-height: 150px; resize:
   font-size: 0.88rem;
   cursor: pointer;
 }
+.df-toggle-active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.df-timing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px 12px;
+}

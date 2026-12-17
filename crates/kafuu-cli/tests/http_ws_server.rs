@@ -181,10 +181,39 @@ async fn embedded_v2_studio_assets_are_served() {
     let client = reqwest::Client::new();
     for asset in [
         "/styles.css",
-        "/app.js",
-        "/console.js",
-        "/dataflow.js",
         "/logo.png",
+        "/main.js",
+        "/core/store.js",
+        "/core/reducer.js",
+        "/core/rpc.js",
+        "/core/dom.js",
+        "/features/modal/slice.js",
+        "/features/modal/view.js",
+        "/features/workspace/slice.js",
+        "/features/workspace/actions.js",
+        "/features/workspace/view.js",
+        "/features/endpoints/slice.js",
+        "/features/endpoints/actions.js",
+        "/features/endpoints/view.js",
+        "/features/auth/slice.js",
+        "/features/auth/view.js",
+        "/features/schemas/actions.js",
+        "/features/schemas/view.js",
+        "/features/console/slice.js",
+        "/features/console/actions.js",
+        "/features/console/view.js",
+        "/features/history/slice.js",
+        "/features/history/actions.js",
+        "/features/history/view.js",
+        "/features/share/slice.js",
+        "/features/share/actions.js",
+        "/features/share/view.js",
+        "/features/dataflow/slice.js",
+        "/features/dataflow/layout.js",
+        "/features/dataflow/timing.js",
+        "/features/dataflow/location.js",
+        "/features/dataflow/inspector.js",
+        "/features/dataflow/view.js",
     ] {
         let resp = client
             .get(format!("{base_url}{asset}"))
@@ -192,5 +221,17 @@ async fn embedded_v2_studio_assets_are_served() {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200, "missing embedded asset {asset}");
+        if asset.ends_with(".js") {
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(
+                ct.contains("javascript"),
+                "expected JS MIME type for {asset}, got {ct}"
+            );
+        }
     }
 }

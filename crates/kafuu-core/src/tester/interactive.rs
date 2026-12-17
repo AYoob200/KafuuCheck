@@ -8,12 +8,38 @@ use crate::model::{
     InteractiveRequest, RequestEcho,
 };
 use crate::tester::curl_builder::build_curl_command;
-use crate::tester::flow_tracer::project_live_flow_trace;
+use crate::tester::flow_tracer::project_live_flow_trace_with_headers;
 use serde_json::Value;
+use std::collections::hash_map::RandomState;
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_BODY_PREVIEW_BYTES: usize = 64 * 1024;
+static TRACE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn generate_w3c_trace_ids() -> (String, String) {
+    let seq = TRACE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos());
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u128(nanos);
+    h1.write_u64(seq);
+    let hi = h1.finish().max(1);
+
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(hi ^ seq.rotate_left(17));
+    h2.write_u128(nanos.rotate_right(13));
+    let lo = h2.finish().max(1);
+
+    let mut h3 = RandomState::new().build_hasher();
+    h3.write_u64(hi ^ lo);
+    let span = h3.finish().max(1);
+
+    (format!("{hi:016x}{lo:016x}"), format!("{span:016x}"))
+}
 
 /// Executes a single-shot interactive HTTP request against `base_url` with contract diffing and live flow trace.
 #[allow(clippy::too_many_arguments)]
@@ -109,6 +135,23 @@ pub async fn execute_interactive_request(
         }
     };
 
+    let (trace_id, span_id) = generate_w3c_trace_ids();
+    let has_traceparent = headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("traceparent"));
+    if !has_traceparent {
+        headers.insert(
+            "traceparent".to_string(),
+            format!("00-{trace_id}-{span_id}-01"),
+        );
+    }
+    let has_kafuu_trace = headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("x-kafuu-trace-id"));
+    if !has_kafuu_trace {
+        headers.insert("X-Kafuu-Trace-Id".to_string(), trace_id.clone());
+    }
+
     let echo = RequestEcho {
         method: endpoint.http_method,
         final_url: url_str.clone(),
@@ -187,7 +230,19 @@ pub async fn execute_interactive_request(
     };
 
     let flow_trace = if req.trace_data_flow {
-        map.map(|m| project_live_flow_trace(req, status_code, &response_body, &raw_body_preview, m))
+        map.map(|m| {
+            let mut trace = project_live_flow_trace_with_headers(
+                req,
+                status_code,
+                &response_body,
+                &raw_body_preview,
+                m,
+                Some(duration_ms),
+                &response_headers,
+            );
+            trace.trace_id = Some(trace_id.clone());
+            trace
+        })
     } else {
         None
     };

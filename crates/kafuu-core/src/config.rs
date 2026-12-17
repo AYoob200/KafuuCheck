@@ -27,6 +27,8 @@ pub struct KafuuConfig {
     pub architecture: ArchitectureSection,
     /// Optional Cloudflare Quick Tunnel sharing defaults.
     pub share: ShareConfig,
+    /// Optional live execution-path & per-function telemetry settings.
+    pub telemetry: TelemetryConfig,
 }
 
 /// Project-level framework selection settings.
@@ -207,6 +209,31 @@ impl Default for ShareConfig {
     }
 }
 
+/// Optional live execution-path and per-function telemetry configuration (`[telemetry]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelemetryConfig {
+    /// Enable built-in local OTLP/HTTP JSON collector (`POST /v1/traces`) and `Server-Timing` parsing.
+    pub enabled: bool,
+    /// Inject W3C `traceparent` and `X-Kafuu-Trace-Id` headers on interactive `http/execute` requests.
+    pub inject_traceparent: bool,
+    /// Max milliseconds to wait after an HTTP response for async OTLP spans to flush (`0..=2000`).
+    pub span_wait_ms: u64,
+    /// Maximum number of recent traces retained in memory (`>= 10`).
+    pub max_retained_traces: usize,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            inject_traceparent: true,
+            span_wait_ms: 120,
+            max_retained_traces: 200,
+        }
+    }
+}
+
 /// Expands `${VAR_NAME}` and `${VAR_NAME:-fallback}` placeholders using `lookup`.
 ///
 /// Fails with `KafuuError::Config` if a variable has no fallback and `lookup` returns `None`.
@@ -303,6 +330,16 @@ impl KafuuConfig {
         if self.share.startup_timeout_secs < 5 {
             return Err(KafuuError::Config(
                 "share.startup_timeout_secs must be >= 5".to_string(),
+            ));
+        }
+        if self.telemetry.span_wait_ms > 2000 {
+            return Err(KafuuError::Config(
+                "telemetry.span_wait_ms must be <= 2000".to_string(),
+            ));
+        }
+        if self.telemetry.max_retained_traces < 10 {
+            return Err(KafuuError::Config(
+                "telemetry.max_retained_traces must be >= 10".to_string(),
             ));
         }
         if !matches!(
@@ -638,5 +675,27 @@ startup_timeout_secs = 2
 "#;
         let err = KafuuConfig::from_toml_str_with_env(invalid_toml, |_| None).unwrap_err();
         assert!(matches!(err, KafuuError::Config(_)));
+    }
+
+    #[test]
+    fn telemetry_config_parses_defaults_and_validates_bounds() {
+        let default_cfg = KafuuConfig::from_toml_str_with_env("", |_| None).unwrap();
+        assert_eq!(default_cfg.telemetry, TelemetryConfig::default());
+        assert!(default_cfg.telemetry.enabled);
+        assert!(default_cfg.telemetry.inject_traceparent);
+        assert_eq!(default_cfg.telemetry.span_wait_ms, 120);
+        assert_eq!(default_cfg.telemetry.max_retained_traces, 200);
+
+        let too_long = "[telemetry]\nspan_wait_ms = 5000\n";
+        assert!(matches!(
+            KafuuConfig::from_toml_str_with_env(too_long, |_| None).unwrap_err(),
+            KafuuError::Config(_)
+        ));
+
+        let too_small = "[telemetry]\nmax_retained_traces = 2\n";
+        assert!(matches!(
+            KafuuConfig::from_toml_str_with_env(too_small, |_| None).unwrap_err(),
+            KafuuError::Config(_)
+        ));
     }
 }

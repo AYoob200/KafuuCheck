@@ -3,11 +3,13 @@ use crate::rpc::protocol::{
     METHOD_NOT_FOUND, PARSE_ERROR, SECURITY_ERROR,
 };
 use crate::rpc::share_guard::{generate_share_token, RequestOrigin, SharePolicy};
+use crate::rpc::telemetry::TraceSpanStore;
 use crate::tunnel::{TunnelLaunchSpec, TunnelManager};
 use kafuu_core::model::{
     HttpExecutionResult, InteractiveRequest, ShareStartOptions, ShareTarget, TunnelStatus,
 };
 use kafuu_core::tester::fixtures::RequestOverrides;
+use kafuu_core::tester::span_matcher::apply_runtime_spans_to_trace;
 use kafuu_core::{KafuuError, WorkspaceEngine};
 use serde::Deserialize;
 use serde_json::json;
@@ -33,6 +35,7 @@ pub struct RpcSession {
     tunnel_manager: TunnelManager,
     local_studio_url: RwLock<Option<String>>,
     cloudflared_bin_override: RwLock<Option<PathBuf>>,
+    telemetry_store: Arc<TraceSpanStore>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,12 +127,24 @@ struct SourceSnippetParams {
     context_lines: usize,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TelemetryGetTraceParams {
+    trace_id: String,
+}
+
 impl RpcSession {
     pub fn new() -> Self {
         Self::default()
     }
 
+    pub fn telemetry_store(&self) -> Arc<TraceSpanStore> {
+        Arc::clone(&self.telemetry_store)
+    }
+
     pub async fn set_engine(&self, engine: WorkspaceEngine) {
+        let max_traces = engine.config().telemetry.max_retained_traces;
+        self.telemetry_store.set_max_traces(max_traces).await;
         let mut guard = self.state.write().await;
         guard.engine = Some(engine);
     }
@@ -621,7 +636,33 @@ impl RpcSession {
                             }
                         }
                         match engine.execute_interactive(exec_id, &req).await {
-                            Ok(result) => {
+                            Ok(mut result) => {
+                                let tel_cfg = engine.config().telemetry.clone();
+                                if tel_cfg.enabled {
+                                    if let Some(ref mut flow_trace) = result.flow_trace {
+                                        if let Some(tid) = flow_trace.trace_id.clone() {
+                                            let spans = self
+                                                .telemetry_store
+                                                .wait_for_trace(
+                                                    &tid,
+                                                    Duration::from_millis(tel_cfg.span_wait_ms),
+                                                )
+                                                .await;
+                                            if !spans.is_empty() {
+                                                if let Ok(map) =
+                                                    engine.build_function_map(&req.endpoint_id)
+                                                {
+                                                    apply_runtime_spans_to_trace(
+                                                        flow_trace,
+                                                        &map,
+                                                        &spans,
+                                                        result.duration_ms,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 {
                                     let mut guard = self.state.write().await;
                                     guard.history.push_front(result.clone());
@@ -768,6 +809,53 @@ impl RpcSession {
             "share/stop" => {
                 let stopped = self.stop_share_tunnel().await;
                 RpcResponse::success(id, json!({ "stopped": stopped }))
+            }
+            "telemetry/status" => {
+                let (retained_traces, total_spans_ingested) = self.telemetry_store.stats().await;
+                let enabled = {
+                    let guard = self.state.read().await;
+                    guard
+                        .engine
+                        .as_ref()
+                        .map_or(true, |e| e.config().telemetry.enabled)
+                };
+                let studio_base = self
+                    .local_studio_url
+                    .read()
+                    .await
+                    .clone()
+                    .unwrap_or_else(|| "http://127.0.0.1:7070".to_string());
+                RpcResponse::success(
+                    id,
+                    json!({
+                        "enabled": enabled,
+                        "otlpEndpoint": format!("{studio_base}/v1/traces"),
+                        "customEndpoint": format!("{studio_base}/telemetry/spans"),
+                        "retainedTraces": retained_traces,
+                        "totalSpansIngested": total_spans_ingested,
+                    }),
+                )
+            }
+            "telemetry/getTrace" => {
+                let params: TelemetryGetTraceParams = match serde_json::from_value(request.params) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return serde_json::to_string(&RpcResponse::error(
+                            id,
+                            INVALID_PARAMS,
+                            format!("invalid telemetry/getTrace params: {e}"),
+                        ))
+                        .ok();
+                    }
+                };
+                let spans = self.telemetry_store.get_trace(&params.trace_id).await;
+                RpcResponse::success(
+                    id,
+                    json!({
+                        "traceId": params.trace_id.to_ascii_lowercase(),
+                        "spans": spans,
+                    }),
+                )
             }
             unknown => RpcResponse::error(
                 id,
