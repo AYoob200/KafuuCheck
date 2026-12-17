@@ -6,3 +6,4 @@ pub mod fixtures;
 pub mod flow_tracer;
 pub mod http_runner;
 pub mod interactive;
+pub mod span_matcher;
