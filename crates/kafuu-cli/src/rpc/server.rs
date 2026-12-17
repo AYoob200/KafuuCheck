@@ -2,6 +2,7 @@ use crate::rpc::framing::MAX_FRAME_BYTES;
 use crate::rpc::handlers::RpcSession;
 use crate::rpc::protocol::{RpcId, RpcResponse, PARSE_ERROR};
 use crate::rpc::share_guard::{share_auth_middleware, RequestOrigin};
+use crate::rpc::telemetry::{custom_spans_handler, otlp_traces_handler};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, State};
@@ -33,6 +34,8 @@ pub fn build_app_router_with_share(session: Arc<RpcSession>) -> Router {
         .route("/health", get(health_handler))
         .route("/rpc", post(http_rpc_handler))
         .route("/ws", get(ws_upgrade_handler))
+        .route("/v1/traces", post(otlp_traces_handler))
+        .route("/telemetry/spans", post(custom_spans_handler))
         .route("/", get(index_handler))
         .fallback(static_asset_handler)
         .layer(DefaultBodyLimit::max(MAX_FRAME_BYTES))
