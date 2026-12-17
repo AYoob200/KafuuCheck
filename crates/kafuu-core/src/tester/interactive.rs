@@ -8,7 +8,7 @@ use crate::model::{
     InteractiveRequest, RequestEcho,
 };
 use crate::tester::curl_builder::build_curl_command;
-use crate::tester::flow_tracer::project_live_flow_trace;
+use crate::tester::flow_tracer::project_live_flow_trace_with_headers;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -187,7 +187,17 @@ pub async fn execute_interactive_request(
     };
 
     let flow_trace = if req.trace_data_flow {
-        map.map(|m| project_live_flow_trace(req, status_code, &response_body, &raw_body_preview, m))
+        map.map(|m| {
+            project_live_flow_trace_with_headers(
+                req,
+                status_code,
+                &response_body,
+                &raw_body_preview,
+                m,
+                Some(duration_ms),
+                &response_headers,
+            )
+        })
     } else {
         None
     };
