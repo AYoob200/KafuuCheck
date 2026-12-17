@@ -60,7 +60,7 @@ KafuuCheck/
 
 ## Download
 
-Prebuilt binaries for Windows and Linux are published on [GitHub Releases](https://github.com/AYoob200/KafuuCheck/releases/latest):
+**Latest Release:** [`v2.3.0`](https://github.com/AYoob200/KafuuCheck/releases/tag/v2.3.0) — Prebuilt binaries for Windows and Linux are published on [GitHub Releases](https://github.com/AYoob200/KafuuCheck/releases/latest):
 
 - **Windows (x86_64):** [kafuucheck-windows-x86_64.exe](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-windows-x86_64.exe)
 - **Linux (x86_64 binary):** [kafuucheck-linux-x86_64](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-linux-x86_64)
@@ -158,6 +158,23 @@ Start the single-binary Studio server (auto-detects project port & opens the bro
 ```bash
 kafuu serve --workspace crates/kafuu-core/tests/fixtures/aspnet_sample
 ```
+
+#### Instant Team Sharing (`kafuu serve --share`)
+
+Share your local Studio session (or target backend) with QA and Backend teammates over an ephemeral `https://*.trycloudflare.com` URL using [Cloudflare Quick Tunnels](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/) (requires `cloudflared` on `PATH` or configured via `--cloudflared-bin` / `[share] cloudflared_path`):
+
+```bash
+# Share KafuuCheck Studio with an auto-generated access token (recommended)
+kafuu serve --workspace /path/to/your-backend --share
+
+# Share in read-only mode (hides source snippets & blocks POST/PUT/PATCH/DELETE)
+kafuu serve --workspace /path/to/your-backend --share --share-read-only
+
+# Share the target local API directly (for Postman, curl, or mobile testing)
+kafuu serve --workspace /path/to/your-backend --share --share-target api
+```
+
+You can also start, copy, and stop Quick Tunnels on demand using the **Share** button in the Studio topbar. The tunnel automatically shuts down when `kafuu serve` exits.
 
 Or bind an explicit port with `cargo run`:
 

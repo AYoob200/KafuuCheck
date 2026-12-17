@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KafuuCheck v2.0 — API & Data-Flow Studio</title>
+  <title>KafuuCheck — API &amp; Data-Flow Studio</title>
   <link rel="icon" type="image/png" href="/logo.png" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -12,7 +12,7 @@
     <div class="brand">
       <img src="/logo.png" alt="KafuuCheck Logo" class="brand-logo" />
       <span class="logo">KafuuCheck</span>
-      <span class="badge badge-v2">v2.0 Studio</span>
+      <span id="studio-version-badge" class="badge badge-v2">Studio</span>
       <span id="workspace-info" class="muted">Connecting...</span>
     </div>
     <div class="topbar-actions">
@@ -20,8 +20,17 @@
       <button id="btn-authorize" class="btn btn-auth" type="button">Authorize &#x1F512;</button>
       <button id="btn-schemas" class="btn btn-secondary" type="button">Schemas</button>
       <button id="btn-export-openapi" class="btn btn-secondary" type="button">Export OpenAPI 3.1</button>
+      <button id="btn-share" class="btn btn-share" type="button"><span id="share-dot" class="share-dot hidden"></span>Share</button>
     </div>
   </header>
+
+  <div id="share-live-banner" class="share-live-banner hidden">
+    <span>&#x26A0; <strong>Public Tunnel Active:</strong> <code id="share-banner-url"></code> <span id="share-banner-meta" class="muted"></span></span>
+    <div class="share-banner-actions">
+      <button id="btn-banner-copy" class="btn btn-xs" type="button">Copy Link</button>
+      <button id="btn-banner-manage" class="btn btn-xs btn-secondary" type="button">Manage</button>
+    </div>
+  </div>
 
   <main class="layout">
     <aside class="sidebar">

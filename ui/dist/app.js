@@ -6,6 +6,7 @@ window.KafuuState = {
   currentFlowMap: null,
   lastExecution: null,
   auth: { type: 'none' },
+  shareStatus: { active: false },
   rpcId: 1,
 };
 
@@ -35,14 +36,161 @@ window.escHtml = escHtml;
 
 async function initStudio() {
   try {
-    const endpoints = await rpcCall('map/listEndpoints', {});
+    const [ping, endpoints, shareStatus] = await Promise.all([
+      rpcCall('engine/ping', {}).catch(() => null),
+      rpcCall('map/listEndpoints', {}),
+      rpcCall('share/status', {}).catch(() => ({ active: false })),
+    ]);
+    if (ping && ping.version) {
+      const badge = document.getElementById('studio-version-badge');
+      if (badge) badge.textContent = `v${ping.version} Studio`;
+    }
     window.KafuuState.endpoints = endpoints || [];
+    window.KafuuState.shareStatus = shareStatus || { active: false };
+    syncShareUi();
     document.getElementById('workspace-info').textContent =
       `${window.KafuuState.endpoints.length} endpoints indexed`;
     renderSidebar();
   } catch (err) {
     document.getElementById('workspace-info').textContent = `Not indexed: ${err.message}`;
   }
+}
+
+function syncShareUi() {
+  const st = window.KafuuState.shareStatus || { active: false };
+  const dot = document.getElementById('share-dot');
+  const banner = document.getElementById('share-live-banner');
+  const urlEl = document.getElementById('share-banner-url');
+  const metaEl = document.getElementById('share-banner-meta');
+  if (!dot || !banner) return;
+
+  dot.classList.toggle('hidden', !st.active);
+  banner.classList.toggle('hidden', !st.active);
+  if (st.active) {
+    urlEl.textContent = st.publicUrl || '';
+    const flags = [];
+    if (st.authEnabled) flags.push('Token Auth');
+    if (st.readOnly) flags.push('Read-Only');
+    metaEl.textContent = flags.length ? `(${flags.join(' | ')})` : '(Open Access)';
+  }
+}
+
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = prev; }, 1400);
+    }
+  } catch (_) {}
+}
+
+function openShareModal() {
+  const st = window.KafuuState.shareStatus || { active: false };
+  if (st.active) {
+    const canStop = Boolean(st.shareUrlWithToken) || !st.authEnabled;
+    const tokenRow = st.shareUrlWithToken
+      ? `<label class="muted">One-Click Share Link (includes access token)</label>
+         <div class="share-url-box">
+           <input id="share-token-url" class="input" type="text" readonly value="${escHtml(st.shareUrlWithToken)}" />
+           <button id="btn-copy-token-url" class="btn btn-sm" type="button">Copy Link</button>
+         </div>`
+      : '';
+    openModal('Live Team Sharing (Cloudflare Quick Tunnel)', `
+      <div class="share-warning-box">
+        &#x26A0; Your local session is temporarily reachable online via Cloudflare Quick Tunnel until stopped.
+      </div>
+      <div class="card">
+        <div class="row-between" style="margin-bottom:8px;">
+          <strong>Public URL</strong>
+          <span class="badge badge-ok">${escHtml(st.target || 'studio')} &bull; ${st.authEnabled ? 'Token Protected' : 'No Auth'} &bull; ${st.readOnly ? 'Read-Only' : 'Interactive'}</span>
+        </div>
+        <div class="share-url-box">
+          <input id="share-public-url" class="input" type="text" readonly value="${escHtml(st.publicUrl || '')}" />
+          <button id="btn-copy-public-url" class="btn btn-sm btn-secondary" type="button">Copy URL</button>
+        </div>
+        ${tokenRow}
+        ${canStop ? `<div style="margin-top:14px;"><button id="btn-stop-share" class="btn btn-danger" type="button">Stop Tunnel</button></div>` : '<p class="muted" style="margin-top:10px;">Only the local host can stop this tunnel.</p>'}
+        <div id="share-error-box" class="share-error-box hidden"></div>
+      </div>
+    `);
+    document.getElementById('btn-copy-public-url').addEventListener('click', (e) => {
+      copyText(st.publicUrl || '', e.target);
+    });
+    const tokBtn = document.getElementById('btn-copy-token-url');
+    if (tokBtn) {
+      tokBtn.addEventListener('click', (e) => copyText(st.shareUrlWithToken || '', e.target));
+    }
+    const stopBtn = document.getElementById('btn-stop-share');
+    if (stopBtn) {
+      stopBtn.addEventListener('click', async () => {
+        stopBtn.disabled = true;
+        stopBtn.textContent = 'Stopping...';
+        try {
+          await rpcCall('share/stop', {});
+          window.KafuuState.shareStatus = { active: false };
+          syncShareUi();
+          closeModal();
+        } catch (err) {
+          const box = document.getElementById('share-error-box');
+          box.textContent = err.message;
+          box.classList.remove('hidden');
+          stopBtn.disabled = false;
+          stopBtn.textContent = 'Stop Tunnel';
+        }
+      });
+    }
+    return;
+  }
+
+  openModal('Share Session via Cloudflare Quick Tunnel', `
+    <div class="share-warning-box">
+      &#x26A0; Starting a Quick Tunnel exposes your local KafuuCheck session (and server-side API calls) over a temporary <code>*.trycloudflare.com</code> HTTPS URL.
+    </div>
+    <div class="card">
+      <label class="muted">Tunnel Target</label>
+      <select id="share-target-select" class="input" style="margin-bottom:10px;">
+        <option value="studio" selected>KafuuCheck Studio (UI + API Proxy — Recommended)</option>
+        <option value="api">Target Local API Directly (server.base_url)</option>
+      </select>
+      <label class="checkbox-row">
+        <input id="share-require-token" type="checkbox" checked />
+        <span>Require temporary access token / PIN (Recommended)</span>
+      </label>
+      <label class="checkbox-row">
+        <input id="share-read-only" type="checkbox" />
+        <span>Read-only mode (hide source snippets &amp; block mutating HTTP requests)</span>
+      </label>
+      <div style="margin-top:14px;">
+        <button id="btn-start-share" class="btn btn-share" type="button">Start Cloudflare Quick Tunnel</button>
+      </div>
+      <div id="share-error-box" class="share-error-box hidden"></div>
+    </div>
+  `);
+
+  document.getElementById('btn-start-share').addEventListener('click', async () => {
+    const startBtn = document.getElementById('btn-start-share');
+    const errBox = document.getElementById('share-error-box');
+    errBox.classList.add('hidden');
+    startBtn.disabled = true;
+    startBtn.textContent = 'Starting tunnel...';
+    try {
+      const status = await rpcCall('share/start', {
+        target: document.getElementById('share-target-select').value,
+        requireToken: document.getElementById('share-require-token').checked,
+        readOnly: document.getElementById('share-read-only').checked,
+      });
+      window.KafuuState.shareStatus = status;
+      syncShareUi();
+      openShareModal();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+      startBtn.disabled = false;
+      startBtn.textContent = 'Start Cloudflare Quick Tunnel';
+    }
+  });
 }
 
 function renderSidebar() {
@@ -217,6 +365,13 @@ document.addEventListener('DOMContentLoaded', () => {
     a.href = URL.createObjectURL(blob);
     a.download = 'openapi.json';
     a.click();
+  });
+
+  document.getElementById('btn-share').addEventListener('click', openShareModal);
+  document.getElementById('btn-banner-manage').addEventListener('click', openShareModal);
+  document.getElementById('btn-banner-copy').addEventListener('click', (e) => {
+    const st = window.KafuuState.shareStatus || {};
+    copyText(st.shareUrlWithToken || st.publicUrl || '', e.target);
   });
 
   initStudio();

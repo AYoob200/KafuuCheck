@@ -1,13 +1,16 @@
 use crate::rpc::framing::MAX_FRAME_BYTES;
 use crate::rpc::handlers::RpcSession;
 use crate::rpc::protocol::{RpcId, RpcResponse, PARSE_ERROR};
+use crate::rpc::share_guard::{share_auth_middleware, RequestOrigin};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Extension, State};
 use axum::http::{header, StatusCode, Uri};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
+use kafuu_core::model::{ShareStartOptions, ShareTarget, TunnelStatus};
 use kafuu_core::WorkspaceEngine;
 use rust_embed::RustEmbed;
 use serde_json::json;
@@ -21,6 +24,11 @@ use tower_http::cors::CorsLayer;
 pub struct EmbeddedUiAssets;
 
 pub fn build_app_router(session: Arc<RpcSession>) -> Router {
+    build_app_router_with_share(session)
+}
+
+pub fn build_app_router_with_share(session: Arc<RpcSession>) -> Router {
+    let share_policy = session.share_policy();
     Router::new()
         .route("/health", get(health_handler))
         .route("/rpc", post(http_rpc_handler))
@@ -29,6 +37,10 @@ pub fn build_app_router(session: Arc<RpcSession>) -> Router {
         .fallback(static_asset_handler)
         .layer(DefaultBodyLimit::max(MAX_FRAME_BYTES))
         .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn_with_state(
+            share_policy,
+            share_auth_middleware,
+        ))
         .with_state(session)
 }
 
@@ -45,7 +57,12 @@ async fn health_handler() -> impl IntoResponse {
     )
 }
 
-async fn http_rpc_handler(State(session): State<Arc<RpcSession>>, body: Bytes) -> Response {
+async fn http_rpc_handler(
+    State(session): State<Arc<RpcSession>>,
+    origin: Option<Extension<RequestOrigin>>,
+    body: Bytes,
+) -> Response {
+    let origin = origin.map_or(RequestOrigin::Local, |Extension(o)| o);
     let raw_json = match std::str::from_utf8(&body) {
         Ok(s) => s,
         Err(e) => {
@@ -64,7 +81,7 @@ async fn http_rpc_handler(State(session): State<Arc<RpcSession>>, body: Bytes) -
         }
     };
 
-    match session.dispatch(raw_json).await {
+    match session.dispatch_with_origin(raw_json, origin).await {
         Some(reply) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -78,11 +95,13 @@ async fn http_rpc_handler(State(session): State<Arc<RpcSession>>, body: Bytes) -
 async fn ws_upgrade_handler(
     ws: WebSocketUpgrade,
     State(session): State<Arc<RpcSession>>,
+    origin: Option<Extension<RequestOrigin>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws_client(socket, session))
+    let origin = origin.map_or(RequestOrigin::Local, |Extension(o)| o);
+    ws.on_upgrade(move |socket| handle_ws_client(socket, session, origin))
 }
 
-async fn handle_ws_client(mut socket: WebSocket, session: Arc<RpcSession>) {
+async fn handle_ws_client(mut socket: WebSocket, session: Arc<RpcSession>, origin: RequestOrigin) {
     while let Some(msg_res) = socket.recv().await {
         let msg = match msg_res {
             Ok(m) => m,
@@ -94,7 +113,7 @@ async fn handle_ws_client(mut socket: WebSocket, session: Arc<RpcSession>) {
 
         match msg {
             Message::Text(raw_json) => {
-                if let Some(reply) = session.dispatch(&raw_json).await {
+                if let Some(reply) = session.dispatch_with_origin(&raw_json, origin).await {
                     if socket.send(Message::Text(reply)).await.is_err() {
                         break;
                     }
@@ -115,7 +134,7 @@ async fn handle_ws_client(mut socket: WebSocket, session: Arc<RpcSession>) {
                         continue;
                     }
                 };
-                if let Some(reply) = session.dispatch(&raw_json).await {
+                if let Some(reply) = session.dispatch_with_origin(&raw_json, origin).await {
                     if socket.send(Message::Text(reply)).await.is_err() {
                         break;
                     }
@@ -172,19 +191,36 @@ fn serve_embedded_path(asset_path: &str) -> Response {
     (StatusCode::NOT_FOUND, "Not Found").into_response()
 }
 
-pub async fn run_serve_command(
-    host: &str,
-    port: Option<u16>,
-    workspace: Option<PathBuf>,
-    config: Option<PathBuf>,
-    open_browser: bool,
-) -> anyhow::Result<()> {
-    let session = Arc::new(RpcSession::new());
+/// Options for `kafuu serve`.
+#[derive(Debug, Clone)]
+pub struct ServeOptions {
+    pub host: String,
+    pub port: Option<u16>,
+    pub workspace: Option<PathBuf>,
+    pub config: Option<PathBuf>,
+    pub open_browser: bool,
+    pub share: bool,
+    pub share_target: ShareTarget,
+    pub share_token: Option<String>,
+    pub share_no_auth: bool,
+    pub share_read_only: bool,
+    pub cloudflared_bin: Option<PathBuf>,
+}
 
-    if let Some(ws_path) = workspace {
+pub async fn run_serve_command(opts: ServeOptions) -> anyhow::Result<()> {
+    let session = Arc::new(RpcSession::new());
+    session
+        .set_cloudflared_bin(opts.cloudflared_bin.clone())
+        .await;
+
+    let mut share_cfg = kafuu_core::config::ShareConfig::default();
+    if let Some(ws_path) = opts.workspace {
         let ws_clone = ws_path.clone();
+        let cfg_clone = opts.config.clone();
         let (engine, summary) =
-            tokio::task::spawn_blocking(move || WorkspaceEngine::index(ws_clone, config)).await??;
+            tokio::task::spawn_blocking(move || WorkspaceEngine::index(ws_clone, cfg_clone))
+                .await??;
+        share_cfg = engine.config().share.clone();
         tracing::info!(
             files = summary.files_scanned,
             endpoints = summary.endpoints_found,
@@ -194,21 +230,72 @@ pub async fn run_serve_command(
         session.set_engine(engine).await;
     }
 
-    let listener = bind_with_auto_port(host, port).await?;
+    let listener = bind_with_auto_port(&opts.host, opts.port).await?;
     let actual_addr = listener.local_addr()?;
     let url = format!("http://{actual_addr}");
+    session.set_local_studio_url(url.clone()).await;
     tracing::info!(%url, "kafuu serve listening");
 
-    if open_browser {
+    if opts.share {
+        let require_token =
+            !opts.share_no_auth && (opts.share_token.is_some() || share_cfg.require_token);
+        let read_only = opts.share_read_only || share_cfg.default_read_only;
+        let status = session
+            .start_share_tunnel(ShareStartOptions {
+                target: Some(opts.share_target),
+                read_only: Some(read_only),
+                require_token: Some(require_token),
+                token: opts.share_token.clone(),
+            })
+            .await?;
+        print_share_banner(&status);
+    }
+
+    if opts.open_browser {
         open_in_browser(&url);
     }
 
-    let router = build_app_router(session);
-    axum::serve(listener, router)
+    let router = build_app_router(Arc::clone(&session));
+    let serve_result = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
+        .await;
 
+    if session.stop_share_tunnel().await {
+        tracing::info!("cloudflare quick tunnel stopped");
+    }
+
+    serve_result?;
     Ok(())
+}
+
+fn print_share_banner(status: &TunnelStatus) {
+    let public_url = status.public_url.as_deref().unwrap_or("<unknown>");
+    let target_url = status.target_url.as_deref().unwrap_or("<unknown>");
+    let target_name = match status.target {
+        ShareTarget::Studio => "studio",
+        ShareTarget::Api => "api",
+    };
+    eprintln!("====================================================================");
+    eprintln!("  KafuuCheck Live Share Active (Cloudflare Quick Tunnel)");
+    eprintln!("  Public URL : {public_url}");
+    if let Some(tok_url) = status.share_url_with_token.as_deref() {
+        eprintln!("  Share Link : {tok_url}");
+    }
+    eprintln!("  Target     : {target_name} ({target_url})");
+    if status.auth_enabled {
+        eprintln!(
+            "  Protection : Token Auth ENABLED | Read-Only: {}",
+            status.read_only
+        );
+    } else {
+        eprintln!(
+            "  Protection : NONE (--share-no-auth) -- ANYONE WITH THE URL CAN ACCESS | Read-Only: {}",
+            status.read_only
+        );
+    }
+    eprintln!("  WARNING    : Your local session is temporarily reachable online.");
+    eprintln!("               Press Ctrl+C to shut down the server and tunnel.");
+    eprintln!("====================================================================");
 }
 
 async fn bind_with_auto_port(

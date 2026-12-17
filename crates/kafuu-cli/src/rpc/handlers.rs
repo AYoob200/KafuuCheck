@@ -1,14 +1,20 @@
 use crate::rpc::protocol::{
     RpcId, RpcRequest, RpcResponse, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
-    METHOD_NOT_FOUND, PARSE_ERROR,
+    METHOD_NOT_FOUND, PARSE_ERROR, SECURITY_ERROR,
 };
-use kafuu_core::model::{HttpExecutionResult, InteractiveRequest};
+use crate::rpc::share_guard::{generate_share_token, RequestOrigin, SharePolicy};
+use crate::tunnel::{TunnelLaunchSpec, TunnelManager};
+use kafuu_core::model::{
+    HttpExecutionResult, InteractiveRequest, ShareStartOptions, ShareTarget, TunnelStatus,
+};
 use kafuu_core::tester::fixtures::RequestOverrides;
 use kafuu_core::{KafuuError, WorkspaceEngine};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
 
 const MAX_HISTORY_ENTRIES: usize = 50;
@@ -23,6 +29,10 @@ pub struct SessionState {
 #[derive(Debug, Default)]
 pub struct RpcSession {
     state: RwLock<SessionState>,
+    share_policy: Arc<RwLock<SharePolicy>>,
+    tunnel_manager: TunnelManager,
+    local_studio_url: RwLock<Option<String>>,
+    cloudflared_bin_override: RwLock<Option<PathBuf>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,7 +134,109 @@ impl RpcSession {
         guard.engine = Some(engine);
     }
 
+    pub fn share_policy(&self) -> Arc<RwLock<SharePolicy>> {
+        Arc::clone(&self.share_policy)
+    }
+
+    pub async fn set_share_policy(&self, policy: SharePolicy) {
+        let mut guard = self.share_policy.write().await;
+        *guard = policy;
+    }
+
+    pub async fn set_local_studio_url(&self, url: String) {
+        let mut guard = self.local_studio_url.write().await;
+        *guard = Some(url);
+    }
+
+    pub async fn set_cloudflared_bin(&self, bin: Option<PathBuf>) {
+        let mut guard = self.cloudflared_bin_override.write().await;
+        *guard = bin;
+    }
+
+    pub async fn share_status(&self) -> TunnelStatus {
+        self.tunnel_manager.status().await
+    }
+
+    pub async fn start_share_tunnel(
+        &self,
+        opts: ShareStartOptions,
+    ) -> anyhow::Result<TunnelStatus> {
+        let (share_cfg, api_base_url) = {
+            let guard = self.state.read().await;
+            match &guard.engine {
+                Some(engine) => (
+                    engine.config().share.clone(),
+                    Some(engine.config().server.base_url.clone()),
+                ),
+                None => (Default::default(), None),
+            }
+        };
+
+        let target = opts.target.unwrap_or(ShareTarget::Studio);
+        let target_url = match target {
+            ShareTarget::Studio => self
+                .local_studio_url
+                .read()
+                .await
+                .clone()
+                .unwrap_or_else(|| "http://127.0.0.1:7070".to_string()),
+            ShareTarget::Api => api_base_url.unwrap_or_else(|| "http://127.0.0.1:5000".to_string()),
+        };
+
+        let read_only = opts.read_only.unwrap_or(share_cfg.default_read_only);
+        let auth_enabled = opts.require_token.unwrap_or(share_cfg.require_token);
+        let share_token = if auth_enabled {
+            let explicit = opts.token.filter(|t| !t.trim().is_empty());
+            Some(explicit.unwrap_or_else(generate_share_token))
+        } else {
+            None
+        };
+
+        let bin_override = self.cloudflared_bin_override.read().await.clone();
+        let cloudflared_bin =
+            bin_override.or_else(|| share_cfg.cloudflared_path.map(PathBuf::from));
+
+        self.set_share_policy(SharePolicy {
+            token: share_token.clone(),
+            read_only,
+        })
+        .await;
+
+        let launch_res = self
+            .tunnel_manager
+            .start(TunnelLaunchSpec {
+                target,
+                target_url,
+                cloudflared_bin,
+                startup_timeout: Duration::from_secs(share_cfg.startup_timeout_secs),
+                read_only,
+                auth_enabled,
+                share_token,
+            })
+            .await;
+
+        if launch_res.is_err() {
+            self.set_share_policy(SharePolicy::default()).await;
+        }
+        launch_res
+    }
+
+    pub async fn stop_share_tunnel(&self) -> bool {
+        let stopped = self.tunnel_manager.stop().await;
+        self.set_share_policy(SharePolicy::default()).await;
+        stopped
+    }
+
     pub async fn dispatch(&self, raw_json: &str) -> Option<String> {
+        self.dispatch_with_origin(raw_json, RequestOrigin::Local)
+            .await
+    }
+
+    pub async fn dispatch_with_origin(
+        &self,
+        raw_json: &str,
+        origin: RequestOrigin,
+    ) -> Option<String> {
         let value: serde_json::Value = match serde_json::from_str(raw_json) {
             Ok(v) => v,
             Err(e) => {
@@ -156,6 +268,32 @@ impl RpcSession {
             tracing::debug!(method = %request.method, "received JSON-RPC notification");
             return None;
         };
+
+        if origin == RequestOrigin::Remote {
+            let policy = self.share_policy.read().await.clone();
+            if matches!(
+                request.method.as_str(),
+                "share/start" | "share/stop" | "workspace/index" | "contract/saveSnapshot"
+            ) {
+                let resp = RpcResponse::error(
+                    id,
+                    SECURITY_ERROR,
+                    format!(
+                        "method '{}' is restricted to the local host",
+                        request.method
+                    ),
+                );
+                return serde_json::to_string(&resp).ok();
+            }
+            if policy.read_only && request.method == "source/getSnippet" {
+                let resp = RpcResponse::error(
+                    id,
+                    SECURITY_ERROR,
+                    "source/getSnippet is disabled in read-only share mode",
+                );
+                return serde_json::to_string(&resp).ok();
+            }
+        }
 
         let response = match request.method.as_str() {
             "engine/ping" => {
@@ -467,22 +605,40 @@ impl RpcSession {
                 };
                 match engine_opt {
                     None => RpcResponse::from_kafuu_error(id, KafuuError::WorkspaceNotIndexed),
-                    Some(engine) => match engine.execute_interactive(exec_id, &req).await {
-                        Ok(result) => {
-                            {
-                                let mut guard = self.state.write().await;
-                                guard.history.push_front(result.clone());
-                                while guard.history.len() > MAX_HISTORY_ENTRIES {
-                                    guard.history.pop_back();
+                    Some(engine) => {
+                        if origin == RequestOrigin::Remote
+                            && self.share_policy.read().await.read_only
+                        {
+                            if let Ok(spec) = engine.get_endpoint_spec(&req.endpoint_id).await {
+                                if spec.endpoint.http_method.is_mutating() {
+                                    return serde_json::to_string(&RpcResponse::error(
+                                        id,
+                                        SECURITY_ERROR,
+                                        "mutating HTTP methods are disabled in read-only share mode",
+                                    ))
+                                    .ok();
                                 }
                             }
-                            match serde_json::to_value(result) {
-                                Ok(val) => RpcResponse::success(id, val),
-                                Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
-                            }
                         }
-                        Err(err) => RpcResponse::from_kafuu_error(id, err),
-                    },
+                        match engine.execute_interactive(exec_id, &req).await {
+                            Ok(result) => {
+                                {
+                                    let mut guard = self.state.write().await;
+                                    guard.history.push_front(result.clone());
+                                    while guard.history.len() > MAX_HISTORY_ENTRIES {
+                                        guard.history.pop_back();
+                                    }
+                                }
+                                match serde_json::to_value(result) {
+                                    Ok(val) => RpcResponse::success(id, val),
+                                    Err(e) => {
+                                        RpcResponse::from_kafuu_error(id, KafuuError::Json(e))
+                                    }
+                                }
+                            }
+                            Err(err) => RpcResponse::from_kafuu_error(id, err),
+                        }
+                    }
                 }
             }
             "http/history" => {
@@ -572,6 +728,46 @@ impl RpcSession {
                         Err(err) => RpcResponse::from_kafuu_error(id, err),
                     },
                 }
+            }
+            "share/status" => {
+                let status = self.share_status().await;
+                let payload = if origin == RequestOrigin::Remote {
+                    status.redacted_for_remote()
+                } else {
+                    status
+                };
+                match serde_json::to_value(payload) {
+                    Ok(val) => RpcResponse::success(id, val),
+                    Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
+                }
+            }
+            "share/start" => {
+                let params: ShareStartOptions = if request.params.is_null() {
+                    ShareStartOptions::default()
+                } else {
+                    match serde_json::from_value(request.params) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return serde_json::to_string(&RpcResponse::error(
+                                id,
+                                INVALID_PARAMS,
+                                format!("invalid share/start params: {e}"),
+                            ))
+                            .ok();
+                        }
+                    }
+                };
+                match self.start_share_tunnel(params).await {
+                    Ok(status) => match serde_json::to_value(status) {
+                        Ok(val) => RpcResponse::success(id, val),
+                        Err(e) => RpcResponse::from_kafuu_error(id, KafuuError::Json(e)),
+                    },
+                    Err(err) => RpcResponse::error(id, INTERNAL_ERROR, err.to_string()),
+                }
+            }
+            "share/stop" => {
+                let stopped = self.stop_share_tunnel().await;
+                RpcResponse::success(id, json!({ "stopped": stopped }))
             }
             unknown => RpcResponse::error(
                 id,
