@@ -49,7 +49,8 @@ async fn spawn_test_server(session: Arc<RpcSession>) -> String {
 }
 
 #[test]
-fn cli_version_flag_reports_2_3_0() {
+fn cli_version_flag_reports_workspace_version() {
+    let expected = env!("CARGO_PKG_VERSION");
     let output = Command::cargo_bin("kafuu")
         .unwrap()
         .arg("--version")
@@ -58,8 +59,8 @@ fn cli_version_flag_reports_2_3_0() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("2.3.0"),
-        "expected version 2.3.0 in --version output, got: {stdout}"
+        stdout.contains(expected),
+        "expected version {expected} in --version output, got: {stdout}"
     );
 }
 
@@ -95,7 +96,7 @@ async fn share_tunnel_lifecycle_auth_guard_and_readonly_e2e() {
         .json()
         .await
         .unwrap();
-    assert_eq!(health["version"], "2.3.0");
+    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
 
     let ping: Value = client
         .post(format!("{base_url}/rpc"))
@@ -106,7 +107,7 @@ async fn share_tunnel_lifecycle_auth_guard_and_readonly_e2e() {
         .json()
         .await
         .unwrap();
-    assert_eq!(ping["result"]["version"], "2.3.0");
+    assert_eq!(ping["result"]["version"], env!("CARGO_PKG_VERSION"));
 
     // 2. Embedded UI contains Stage 05 share elements & dynamic version badge
     let index_html = client
