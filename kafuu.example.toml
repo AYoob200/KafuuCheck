@@ -46,3 +46,10 @@ forbid_calls = [
 default_read_only = false
 require_token = true
 startup_timeout_secs = 20
+
+[telemetry]
+# Built-in local OTLP/HTTP JSON collector (`POST /v1/traces`) and W3C `Server-Timing` parsing.
+enabled = true
+inject_traceparent = true
+span_wait_ms = 120
+max_retained_traces = 200
