@@ -1,9 +1,11 @@
-import { escHtml, formatMs, splitPath, trunc } from '../../core/dom.js';
+import { copyText, escHtml, formatMs, splitPath, trunc } from '../../core/dom.js';
+import { rpcCall } from '../../core/rpc.js';
+import { openModal } from '../modal/slice.js';
 import { inspectNode } from './inspector.js';
 import { computeAutoLayout, DRAG_THRESHOLD, loadLayout, NODE_H, NODE_W, PAD, saveLayout } from './layout.js';
 import { renderLocationHtml, wireLocationActions } from './location.js';
-import { selectDataFlowNode } from './slice.js';
-import { nodeTiming, roleMeta, STATUS_META } from './timing.js';
+import { selectDataFlowNode, setHideUnreached } from './slice.js';
+import { nodeTiming, roleMeta, STATUS_META, traceModeMeta } from './timing.js';
 
 export function mountDataFlowFeature(store) {
   const container = document.getElementById('tab-dataflow');
@@ -15,9 +17,10 @@ export function mountDataFlowFeature(store) {
     (s) => ({
       flowMap: s.endpoints.currentFlowMap,
       lastExecution: s.console.lastExecution,
+      hideUnreached: s.dataflow.hideUnreached,
     }),
-    ({ flowMap, lastExecution }) => {
-      renderGraph(flowMap, lastExecution);
+    ({ flowMap, lastExecution, hideUnreached }) => {
+      renderGraph(flowMap, lastExecution, hideUnreached);
     },
     { immediate: true },
   );
@@ -46,7 +49,53 @@ export function mountDataFlowFeature(store) {
     },
   );
 
-  function renderGraph(flowMap, lastExecution) {
+  async function openTelemetrySetupModal() {
+    let status = {
+      otlpEndpoint: `${window.location.origin}/v1/traces`,
+      customEndpoint: `${window.location.origin}/telemetry/spans`,
+      retainedTraces: 0,
+      totalSpansIngested: 0,
+    };
+    try {
+      status = await rpcCall('telemetry/status', {});
+    } catch (_) {
+      /* fallback to origin URL */
+    }
+
+    const envLine = `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${status.otlpEndpoint}`;
+    const dotnetSnippet = `// Program.cs (ASP.NET Core)\nbuilder.Services.AddOpenTelemetry().WithTracing(t => t\n  .AddAspNetCoreInstrumentation()\n  .AddSource("MyApp.*")\n  .AddOtlpExporter(o => {\n    o.Endpoint = new Uri("${status.otlpEndpoint}");\n    o.Protocol = OpenTelemetry.Exporter.OtlpExportProtocol.HttpProtobuf;\n  }));`;
+    const serverTimingSnippet = `// Zero-SDK Alternative: return W3C Server-Timing header from your API\nServer-Timing: FindByIdAsync;dur=14.5, GetById;dur=19.2`;
+
+    store.dispatch(
+      openModal({
+        title: 'Exact Per-Function Timing Setup (OTLP / Server-Timing)',
+        contentHtml: `
+          <div class="card">
+            <div class="row-between" style="margin-bottom:8px;">
+              <strong>Built-in Local OTLP/HTTP JSON Collector</strong>
+              <span class="badge badge-ok">${status.retainedTraces} traces · ${status.totalSpansIngested} spans</span>
+            </div>
+            <p class="muted">Point your local backend's OpenTelemetry HTTP/JSON exporter at this endpoint (no Jaeger or external collector needed):</p>
+            <div class="share-url-box">
+              <input class="input" type="text" readonly value="${escHtml(envLine)}" />
+              <button id="btn-copy-otlp-env" class="btn btn-sm" type="button">Copy Env</button>
+            </div>
+            <h4 style="margin-top:12px;">ASP.NET Core / OpenTelemetry</h4>
+            <pre class="pre-code">${escHtml(dotnetSnippet)}</pre>
+            <h4 style="margin-top:12px;">Lightweight Server-Timing Header (Any Language)</h4>
+            <pre class="pre-code">${escHtml(serverTimingSnippet)}</pre>
+          </div>
+        `,
+        onMount: (bodyEl) => {
+          bodyEl.querySelector('#btn-copy-otlp-env').addEventListener('click', (e) => {
+            copyText(envLine, e.target);
+          });
+        },
+      }),
+    );
+  }
+
+  function renderGraph(flowMap, lastExecution, hideUnreached) {
     currentContext = null;
     if (!flowMap || !flowMap.nodes) {
       container.innerHTML = '<div class="card"><p class="muted">No call/data-flow map available.</p></div>';
@@ -94,21 +143,43 @@ export function mountDataFlowFeature(store) {
         </div>`
       : '';
 
+    const totalNodes = Object.keys(flowMap.nodes).length;
+    const visibleNodeIds = new Set();
+    for (const n of Object.values(flowMap.nodes)) {
+      const step = stepByNode.get(n.id);
+      const isHidden =
+        hideUnreached && exec && n.id !== entryId && step && step.status === 'notReached';
+      if (!isHidden) visibleNodeIds.add(n.id);
+    }
+    const hiddenCount = totalNodes - visibleNodeIds.size;
+    const visibleEdges = (flowMap.edges || []).filter(
+      (e) => visibleNodeIds.has(e.from) && visibleNodeIds.has(e.to),
+    );
+    const tm = traceModeMeta(trace);
+
     const execBadge = exec
-      ? `<span class="badge ${exec.statusCode < 400 ? 'badge-ok' : 'badge-warn'}">Last run: ${exec.statusCode} ${escHtml(exec.statusText || '')} · ${formatMs(exec.durationMs)}</span>`
+      ? `<span class="badge ${exec.statusCode < 400 ? 'badge-ok' : 'badge-warn'}">Last run: ${exec.statusCode} ${escHtml(exec.statusText || '')} · ${formatMs(exec.durationMs)}</span>
+         <span class="badge ${tm.badgeClass}" title="${escHtml(tm.title)}">${escHtml(tm.label)}</span>`
       : '<span class="badge" title="Execute the request in Try It Out">Not executed yet</span>';
+
+    const hideToggleLabel =
+      hideUnreached && exec && hiddenCount > 0
+        ? `Hide Unreached (${visibleNodeIds.size} shown · ${hiddenCount} hidden)`
+        : 'Hide Unreached';
 
     container.innerHTML = `
       ${pinpointHtml}
       <div class="card row-between df-toolbar">
         <div class="row-gap">
-          <span class="badge">Nodes: ${Object.keys(flowMap.nodes).length}</span>
-          <span class="badge">Edges: ${(flowMap.edges || []).length}</span>
+          <span class="badge">Nodes: ${visibleNodeIds.size}/${totalNodes}</span>
+          <span class="badge">Edges: ${visibleEdges.length}</span>
           <span class="badge">Exact confidence: ${exactPct === null ? 'n/a' : `${exactPct}%`}</span>
           <span class="badge">Entry inputs: ${entryOrigins.length}</span>
           ${execBadge}
         </div>
         <div class="row-gap">
+          <button class="btn btn-secondary btn-sm${hideUnreached ? ' df-toggle-active' : ''}" data-act="toggle-hide-unreached" type="button" title="Hide nodes and branches not reached during the last execution">${escHtml(hideToggleLabel)}</button>
+          <button class="btn btn-secondary btn-sm" data-act="telemetry-setup" type="button" title="Configure OTLP or Server-Timing for exact per-function timing">⏱ Timing Setup</button>
           <button class="btn btn-secondary btn-sm" data-act="zoom-in" type="button" title="Zoom in">＋</button>
           <button class="btn btn-secondary btn-sm" data-act="zoom-out" type="button" title="Zoom out">－</button>
           <button class="btn btn-secondary btn-sm" data-act="fit" type="button" title="Fit graph to view">Fit</button>
@@ -152,7 +223,7 @@ export function mountDataFlowFeature(store) {
     const popover = container.querySelector('.df-popover');
     const SVG_NS = 'http://www.w3.org/2000/svg';
 
-    const edgeEls = (flowMap.edges || []).map((e, idx) => {
+    const edgeEls = visibleEdges.map((e, idx) => {
       const bindings = bindingsByEdge.get(`${e.from}->${e.to}`) || [];
       const label = bindings.length
         ? bindings.map((b) => b.callerExpression).slice(0, 2).join(', ')
@@ -202,6 +273,7 @@ export function mountDataFlowFeature(store) {
 
     const nodeEls = new Map();
     for (const n of Object.values(flowMap.nodes)) {
+      if (!visibleNodeIds.has(n.id)) continue;
       const step = stepByNode.get(n.id);
       const rm = roleMeta(n.role);
       const sm = step ? STATUS_META[step.status] : null;
@@ -209,6 +281,11 @@ export function mountDataFlowFeature(store) {
       const timing = nodeTiming(n, step, exec, entryId);
       const { file } = splitPath(n.filePath);
       const locText = n.isUserCode ? `${trunc(file, 22)}:${n.line}` : 'external';
+      const orderPrefix = step && step.executionOrder != null ? `#${step.executionOrder} ` : '';
+      const rightLabel =
+        step && step.branchOutcome ? step.branchOutcome : sm ? sm.label : '';
+      const barWidth =
+        timing.pct !== null ? Math.max(4, Math.round(((NODE_W - 20) * timing.pct) / 100)) : 0;
 
       const g = document.createElementNS(SVG_NS, 'g');
       g.setAttribute('class', `df-node${n.isUserCode ? '' : ' df-node-ext'}`);
@@ -216,13 +293,14 @@ export function mountDataFlowFeature(store) {
       g.innerHTML = `
         <rect class="df-node-box" width="${NODE_W}" height="${NODE_H}" rx="10" stroke="${border}" />
         <rect class="df-node-role" width="5" height="${NODE_H - 16}" x="0" y="8" rx="2" fill="${rm.color}" />
-        <text class="df-node-title" x="14" y="22">${escHtml(trunc(n.name, 22))}${n.isAsync ? ' ⚡' : ''}</text>
+        <text class="df-node-title" x="14" y="22">${escHtml(trunc(`${orderPrefix}${n.name}`, 22))}${n.isAsync ? ' ⚡' : ''}</text>
         <text class="df-node-sub" x="14" y="40">${escHtml(trunc(`${n.ownerType || '<module>'} · ${rm.label}`, 32))}</text>
         <text class="df-node-loc" x="14" y="58">${escHtml(locText)}</text>
         <g class="df-node-time">
           <rect x="10" y="${NODE_H - 22}" width="${NODE_W - 20}" height="16" rx="8" fill="${timing.color}22" />
+          ${barWidth > 0 ? `<rect x="10" y="${NODE_H - 22}" width="${barWidth}" height="16" rx="8" fill="${timing.color}44" />` : ''}
           <text x="18" y="${NODE_H - 10}" fill="${timing.color}">${escHtml(timing.text)}</text>
-          ${sm ? `<text x="${NODE_W - 18}" y="${NODE_H - 10}" text-anchor="end" fill="${sm.color}">${escHtml(sm.label)}</text>` : ''}
+          ${rightLabel ? `<text x="${NODE_W - 18}" y="${NODE_H - 10}" text-anchor="end" fill="${sm ? sm.color : timing.color}">${escHtml(trunc(rightLabel, 14))}</text>` : ''}
           <title>${escHtml(timing.title)}</title>
         </g>
         <g class="df-loc-btn" data-nid="${escHtml(n.id)}">
@@ -406,7 +484,11 @@ export function mountDataFlowFeature(store) {
       if (!btn) return;
       const rect = canvas.getBoundingClientRect();
       const act = btn.dataset.act;
-      if (act === 'zoom-in') zoomAt(1.2, rect.width / 2, rect.height / 2);
+      if (act === 'toggle-hide-unreached') {
+        store.dispatch(setHideUnreached(!store.getState().dataflow.hideUnreached));
+      } else if (act === 'telemetry-setup') {
+        openTelemetrySetupModal();
+      } else if (act === 'zoom-in') zoomAt(1.2, rect.width / 2, rect.height / 2);
       else if (act === 'zoom-out') zoomAt(1 / 1.2, rect.width / 2, rect.height / 2);
       else if (act === 'fit') fitView();
       else if (act === 'reset') {

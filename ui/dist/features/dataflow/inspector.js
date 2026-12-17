@@ -1,4 +1,4 @@
-import { copyText, escHtml, splitPath, trunc } from '../../core/dom.js';
+import { copyText, escHtml, formatMs, splitPath, trunc } from '../../core/dom.js';
 import { rpcCall } from '../../core/rpc.js';
 import { nodeTiming, roleMeta, STATUS_META } from './timing.js';
 
@@ -204,7 +204,23 @@ export async function inspectNode({ nodeId, flowMap, stepByNode, exec, onSelectN
       ? section('Response Output', `<div class="json-view">${jsonTree(step.projectedOutput, 2)}</div>`)
       : '';
 
+  const timingBreakdownHtml =
+    step && (step.inclusiveDurationMs != null || step.executionOrder != null || step.branchOutcome)
+      ? section(
+          'Execution &amp; Timing Breakdown',
+          `<div class="df-timing-grid">
+            ${step.executionOrder != null ? `<div class="kv"><span>Step Order</span><code>#${step.executionOrder}</code></div>` : ''}
+            ${step.branchOutcome ? `<div class="kv"><span>Branch Outcome</span><code>${escHtml(step.branchOutcome)}</code></div>` : ''}
+            ${step.inclusiveDurationMs != null ? `<div class="kv"><span>Inclusive Time</span><code>${formatMs(step.inclusiveDurationMs)}</code></div>` : ''}
+            ${step.selfDurationMs != null ? `<div class="kv"><span>Self Time</span><code>${formatMs(step.selfDurationMs)}</code></div>` : ''}
+            ${step.pctOfTotal != null ? `<div class="kv"><span>Share of Request</span><code>${step.pctOfTotal.toFixed(1)}%</code></div>` : ''}
+            ${step.timingSource ? `<div class="kv"><span>Timing Source</span><code>${escHtml(step.timingSource)}</code></div>` : ''}
+          </div>`,
+        )
+      : '';
+
   const overviewHtml = `
+    ${timingBreakdownHtml}
     ${section('Signature', `<div class="sig mono">${signature}</div>`)}
     ${section('Parameters &amp; Data Lineage', paramsHtml)}
     ${section('Returns', `<div class="row-gap">${returnsHtml}</div>${transformsHtml}`)}
@@ -226,6 +242,8 @@ export async function inspectNode({ nodeId, flowMap, stepByNode, exec, onSelectN
         ${node.isAsync ? '<span class="tag">async</span>' : ''}
         <span class="tag">${node.isUserCode ? 'user code' : 'external'}</span>
         ${sm ? `<span class="tag" style="color:${sm.color};border-color:${sm.color};">${escHtml(sm.label)}</span>` : ''}
+        ${step && step.executionOrder != null ? `<span class="tag">#${step.executionOrder}</span>` : ''}
+        ${step && step.branchOutcome ? `<span class="tag">${escHtml(step.branchOutcome)}</span>` : ''}
         <span class="tag" style="color:${timing.color};border-color:${timing.color};" title="${escHtml(timing.title)}">${escHtml(timing.text)}</span>
         <span id="blast-badge"></span>
       </div>
