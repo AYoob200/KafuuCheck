@@ -63,12 +63,21 @@ pub fn project_live_flow_trace(
             resolved_inputs,
             projected_output,
             status,
+            execution_order: None,
+            inclusive_duration_ms: None,
+            self_duration_ms: None,
+            pct_of_total: None,
+            branch_outcome: None,
+            timing_source: None,
         });
     }
 
     LiveFlowTrace {
         steps,
         failure_pinpoint,
+        trace_mode: crate::model::TraceMode::Projected,
+        trace_id: None,
+        total_duration_ms: None,
     }
 }
 

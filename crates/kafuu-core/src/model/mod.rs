@@ -14,7 +14,7 @@ pub use contract::{
 };
 pub use dataflow::{
     ArgFlowBinding, DataFlowGraph, DataFlowOrigin, FailurePinpoint, FlowStepStatus, LiveFlowStep,
-    LiveFlowTrace, NodeDataFlow,
+    LiveFlowTrace, NodeDataFlow, RuntimeSpan, TimingSource, TraceMode,
 };
 pub use dto::{DtoField, DtoKind, DtoSchema, FieldConstraint};
 pub use endpoint::{

@@ -113,21 +113,85 @@ pub struct DataFlowGraph {
     pub response_origins: Vec<DataFlowOrigin>,
 }
 
-/// Runtime execution status projected onto a `FunctionNode` after `http/execute`.
+/// Runtime execution status projected or observed on a `FunctionNode` after `http/execute`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FlowStepStatus {
+    /// Confirmed executed via runtime telemetry (OTLP or Server-Timing).
+    ExecutedExact,
     /// Request data is projected to have reached this node cleanly.
     ReachedProjected,
     /// Request was blocked at an auth guard before entering this node.
     BlockedAtGuard,
     /// Execution failed at this node (`4xx` validation or `5xx` error).
     FailedHere,
-    /// Node was not reached due to an earlier failure or guard block.
+    /// Node was not reached due to an earlier failure, guard block, or untaken branch.
     NotReached,
 }
 
-/// Runtime projected input/output values for a single `FunctionNode`.
+/// Fidelity tier of the execution path and per-function timing data.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TraceMode {
+    /// Zero-injection heuristic reachability and status-aware branch pruning.
+    #[default]
+    Projected,
+    /// Per-function durations parsed from HTTP `Server-Timing` / `X-Kafuu-Trace` headers.
+    ServerTiming,
+    /// Exact runtime spans ingested via OTLP/HTTP JSON (`POST /v1/traces`) or `/telemetry/spans`.
+    ExactTelemetry,
+}
+
+/// Source of timing data attached to an individual `LiveFlowStep`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimingSource {
+    /// Measured from an OTLP / custom runtime telemetry span.
+    ExactTelemetry,
+    /// Measured from an HTTP `Server-Timing` response header.
+    ServerTiming,
+    /// Upper-bound / projected estimate from total HTTP duration.
+    Projected,
+}
+
+/// Canonical runtime telemetry span ingested from OTLP/HTTP JSON or custom `/telemetry/spans`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSpan {
+    /// Lowercase hex W3C trace ID.
+    pub trace_id: String,
+    /// Span identifier.
+    pub span_id: String,
+    /// Optional parent span identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_span_id: Option<String>,
+    /// Span operation name (e.g., `"OrdersController.GetById"` or `"FindByIdAsync"`).
+    pub name: String,
+    /// Optional `code.namespace` semantic attribute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_namespace: Option<String>,
+    /// Optional `code.function` semantic attribute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_function: Option<String>,
+    /// Optional `code.filepath` semantic attribute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_filepath: Option<String>,
+    /// Optional 1-based `code.lineno` semantic attribute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_lineno: Option<usize>,
+    /// Span start timestamp in Unix nanoseconds.
+    pub start_time_ns: u64,
+    /// Span end timestamp in Unix nanoseconds.
+    pub end_time_ns: u64,
+    /// Whether the span recorded an error status.
+    #[serde(default)]
+    pub is_error: bool,
+    /// Optional branch/outcome label (e.g., `"Success"`, `"NotFound"`, `"Exception"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+}
+
+/// Runtime projected or observed input/output values and timing for a single `FunctionNode`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveFlowStep {
@@ -137,8 +201,26 @@ pub struct LiveFlowStep {
     pub resolved_inputs: BTreeMap<String, serde_json::Value>,
     /// Projected output value (populated on the entry/response boundary).
     pub projected_output: Option<serde_json::Value>,
-    /// Projected execution status for this node.
+    /// Execution status for this node.
     pub status: FlowStepStatus,
+    /// 1-based execution order (`#1`, `#2`, `#3`...) for reached/executed nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_order: Option<u32>,
+    /// Inclusive wall duration in milliseconds (includes child calls).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inclusive_duration_ms: Option<f64>,
+    /// Self wall duration in milliseconds (excludes direct child spans).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_duration_ms: Option<f64>,
+    /// Percentage of the total HTTP request duration (`0.0..=100.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pct_of_total: Option<f64>,
+    /// Branch or return outcome label (e.g., `"Success"`, `"NotFound"`, `"Failure"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_outcome: Option<String>,
+    /// Source of timing data for this node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing_source: Option<TimingSource>,
 }
 
 /// Diagnostic pinpoint identifying where a `4xx` or `5xx` failure occurred.
@@ -159,14 +241,23 @@ pub struct FailurePinpoint {
     pub reason: String,
 }
 
-/// Live runtime data-flow overlay projected onto an endpoint's `DataFlowGraph`.
+/// Live runtime data-flow overlay projected or observed onto an endpoint's `DataFlowGraph`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveFlowTrace {
-    /// Per-node projected values and status steps.
+    /// Per-node projected/observed values, status, and timing steps.
     pub steps: Vec<LiveFlowStep>,
     /// Failure stage pinpoint when HTTP status >= 400.
     pub failure_pinpoint: Option<FailurePinpoint>,
+    /// Fidelity tier of this trace (`projected`, `serverTiming`, or `exactTelemetry`).
+    #[serde(default)]
+    pub trace_mode: TraceMode,
+    /// Correlated W3C trace ID injected on the HTTP request, if enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+    /// Total measured HTTP request duration in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_duration_ms: Option<f64>,
 }
 
 #[cfg(test)]
@@ -221,12 +312,36 @@ mod tests {
                 resolved_inputs: BTreeMap::from([("id".to_string(), json!("42"))]),
                 projected_output: Some(json!({ "id": "42" })),
                 status: FlowStepStatus::ReachedProjected,
+                execution_order: Some(1),
+                inclusive_duration_ms: Some(12.5),
+                self_duration_ms: Some(4.0),
+                pct_of_total: Some(100.0),
+                branch_outcome: Some("Success".to_string()),
+                timing_source: Some(TimingSource::ExactTelemetry),
             }],
             failure_pinpoint: None,
+            trace_mode: TraceMode::ExactTelemetry,
+            trace_id: Some("0123456789abcdef0123456789abcdef".to_string()),
+            total_duration_ms: Some(12.5),
         };
         let trace_val = serde_json::to_value(&trace).unwrap();
         assert_eq!(trace_val["steps"][0]["status"], "reachedProjected");
+        assert_eq!(trace_val["traceMode"], "exactTelemetry");
         let trace_decoded: LiveFlowTrace = serde_json::from_value(trace_val).unwrap();
         assert_eq!(trace_decoded, trace);
+
+        // Legacy v2.3.x JSON without new fields still deserializes cleanly
+        let legacy_val = json!({
+            "steps": [{
+                "nodeId": "A",
+                "resolvedInputs": {},
+                "projectedOutput": null,
+                "status": "reachedProjected"
+            }],
+            "failurePinpoint": null
+        });
+        let legacy_decoded: LiveFlowTrace = serde_json::from_value(legacy_val).unwrap();
+        assert_eq!(legacy_decoded.trace_mode, TraceMode::Projected);
+        assert!(legacy_decoded.steps[0].execution_order.is_none());
     }
 }
