@@ -84,7 +84,7 @@ async fn live_execution_path_projected_server_timing_and_otlp_e2e() {
 
     let client = reqwest::Client::new();
 
-    // 1. Version check (2.4.0)
+    // 1. Version check
     let health: Value = client
         .get(format!("{base_url}/health"))
         .send()
@@ -93,7 +93,7 @@ async fn live_execution_path_projected_server_timing_and_otlp_e2e() {
         .json()
         .await
         .unwrap();
-    assert_eq!(health["version"], "2.4.0");
+    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
 
     // Index ASP.NET fixture
     let idx: Value = client
