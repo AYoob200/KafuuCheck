@@ -19,8 +19,10 @@ export function mountShareFeature(store) {
       if (st.active) {
         bannerUrl.textContent = st.publicUrl || '';
         const flags = [];
+        if (st.protocol) flags.push(st.protocol.toUpperCase());
         if (st.authEnabled) flags.push('Token Auth');
         if (st.readOnly) flags.push('Read-Only');
+        if (st.lastError) flags.push('Connection Warning');
         bannerMeta.textContent = flags.length ? `(${flags.join(' | ')})` : '(Open Access)';
       }
     },
@@ -39,6 +41,12 @@ export function mountShareFeature(store) {
            </div>`
         : '';
 
+      const warningRow = st.lastError
+        ? `<div class="share-error-box" style="margin-top:10px;">
+             <strong>Tunnel warning:</strong> ${escHtml(st.lastError)}
+           </div>`
+        : '';
+
       store.dispatch(
         openModal({
           title: 'Live Team Sharing (Cloudflare Quick Tunnel)',
@@ -49,13 +57,14 @@ export function mountShareFeature(store) {
             <div class="card">
               <div class="row-between" style="margin-bottom:8px;">
                 <strong>Public URL</strong>
-                <span class="badge badge-ok">${escHtml(st.target || 'studio')} &bull; ${st.authEnabled ? 'Token Protected' : 'No Auth'} &bull; ${st.readOnly ? 'Read-Only' : 'Interactive'}</span>
+                <span class="badge badge-ok">${escHtml(st.target || 'studio')} &bull; ${escHtml(st.protocol || 'http2')} &bull; ${st.authEnabled ? 'Token Protected' : 'No Auth'} &bull; ${st.readOnly ? 'Read-Only' : 'Interactive'}</span>
               </div>
               <div class="share-url-box">
                 <input id="share-public-url" class="input" type="text" readonly value="${escHtml(st.publicUrl || '')}" />
                 <button id="btn-copy-public-url" class="btn btn-sm btn-secondary" type="button">Copy URL</button>
               </div>
               ${tokenRow}
+              ${warningRow}
               ${
                 canStop
                   ? '<div style="margin-top:14px;"><button id="btn-stop-share" class="btn btn-danger" type="button">Stop Tunnel</button></div>'
@@ -108,6 +117,12 @@ export function mountShareFeature(store) {
               <option value="studio" selected>KafuuCheck Studio (UI + API Proxy — Recommended)</option>
               <option value="api">Target Local API Directly (server.base_url)</option>
             </select>
+            <label class="muted">Transport Protocol</label>
+            <select id="share-protocol-select" class="input" style="margin-bottom:10px;">
+              <option value="http2" selected>HTTP/2 over TCP/443 (Recommended — firewall-friendly)</option>
+              <option value="auto">Auto (QUIC with HTTP/2 fallback)</option>
+              <option value="quic">QUIC over UDP/7844</option>
+            </select>
             <label class="checkbox-row">
               <input id="share-require-token" type="checkbox" checked />
               <span>Require temporary access token / PIN (Recommended)</span>
@@ -132,6 +147,7 @@ export function mountShareFeature(store) {
             const ok = await store.dispatch(
               startShare({
                 target: bodyEl.querySelector('#share-target-select').value,
+                protocol: bodyEl.querySelector('#share-protocol-select').value,
                 requireToken: bodyEl.querySelector('#share-require-token').checked,
                 readOnly: bodyEl.querySelector('#share-read-only').checked,
               }),

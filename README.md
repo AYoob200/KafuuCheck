@@ -172,9 +172,12 @@ kafuu serve --workspace /path/to/your-backend --share --share-read-only
 
 # Share the target local API directly (for Postman, curl, or mobile testing)
 kafuu serve --workspace /path/to/your-backend --share --share-target api
+
+# Override the cloudflared transport protocol (defaults to http2; also supports auto or quic)
+kafuu serve --workspace /path/to/your-backend --share --share-protocol auto
 ```
 
-You can also start, copy, and stop Quick Tunnels on demand using the **Share** button in the Studio topbar. The tunnel automatically shuts down when `kafuu serve` exits.
+Quick Tunnels default to `--protocol http2` (TCP/443) so corporate firewalls or strict NATs blocking QUIC/UDP port `7844` don't break sharing; you can override this via `--share-protocol` or `[share] protocol = "http2" | "auto" | "quic"` in `kafuu.toml`. If `cloudflared` encounters startup timeouts or runtime QUIC/retry errors, KafuuCheck surfaces the underlying stderr warnings (with an HTTP/2 fallback hint) in CLI logs, timeout errors, and the Studio Share modal/live banner. You can also start, copy, and stop Quick Tunnels on demand using the **Share** button in the Studio topbar. The tunnel automatically shuts down when `kafuu serve` exits.
 
 #### Live Execution Path ("Hide Unreached") & Per-Function Timing
 
@@ -234,6 +237,12 @@ latency_pass_median_ms = 200
 latency_warn_median_ms = 500
 max_payload_kb = 256
 undocumented_fields = "warn" # "ignore" | "warn" | "fail"
+
+[share]
+protocol = "http2" # "http2" (default, firewall-friendly) | "auto" | "quic"
+default_read_only = false
+require_token = true
+startup_timeout_secs = 20
 ```
 
 ---

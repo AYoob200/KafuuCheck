@@ -43,6 +43,8 @@ forbid_calls = [
 [share]
 # Optional explicit path to the `cloudflared` executable (defaults to searching PATH).
 # cloudflared_path = "C:\\Program Files (x86)\\cloudflared\\cloudflared.exe"
+# Transport protocol passed to `cloudflared tunnel --protocol`: "http2" (default, firewall-friendly), "auto", or "quic"
+protocol = "http2"
 default_read_only = false
 require_token = true
 startup_timeout_secs = 20

@@ -33,4 +33,4 @@ pub use scorecard::{
     ArchViolation, EdgeCaseProbeOutcome, PillarEvaluation, PillarName, ProbeMetrics,
     ReadinessScorecard, Verdict,
 };
-pub use share::{ShareStartOptions, ShareTarget, TunnelStatus};
+pub use share::{ShareProtocol, ShareStartOptions, ShareTarget, TunnelStatus};

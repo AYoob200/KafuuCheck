@@ -1,7 +1,7 @@
 //! Strongly typed `kafuu.toml` configuration parser, env-var expansion, and validation.
 
 use crate::error::{KafuuError, KafuuResult};
-use crate::model::NodeRole;
+use crate::model::{NodeRole, ShareProtocol};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -190,6 +190,8 @@ pub struct ForbiddenCallRule {
 pub struct ShareConfig {
     /// Optional explicit path to the `cloudflared` executable (defaults to `PATH` lookup).
     pub cloudflared_path: Option<String>,
+    /// Transport protocol passed to `cloudflared tunnel --protocol` (`"http2"`, `"quic"`, or `"auto"`).
+    pub protocol: ShareProtocol,
     /// Default read-only restriction for remote shared sessions.
     pub default_read_only: bool,
     /// Require an ephemeral access token/PIN for remote visitors by default.
@@ -202,6 +204,7 @@ impl Default for ShareConfig {
     fn default() -> Self {
         Self {
             cloudflared_path: None,
+            protocol: ShareProtocol::Http2,
             default_read_only: false,
             require_token: true,
             startup_timeout_secs: 20,
@@ -649,6 +652,7 @@ latency_warn_median_ms = 500
     fn share_config_parses_defaults_expands_env_and_validates_timeout() {
         let default_cfg = KafuuConfig::from_toml_str_with_env("", |_| None).unwrap();
         assert_eq!(default_cfg.share, ShareConfig::default());
+        assert_eq!(default_cfg.share.protocol, ShareProtocol::Http2);
         assert!(default_cfg.share.require_token);
         assert!(!default_cfg.share.default_read_only);
         assert_eq!(default_cfg.share.startup_timeout_secs, 20);
@@ -656,6 +660,7 @@ latency_warn_median_ms = 500
         let toml = r#"
 [share]
 cloudflared_path = "${CF_BIN:-/usr/local/bin/cloudflared}"
+protocol = "quic"
 default_read_only = true
 require_token = false
 startup_timeout_secs = 15
@@ -665,9 +670,21 @@ startup_timeout_secs = 15
             parsed.share.cloudflared_path.as_deref(),
             Some("/usr/local/bin/cloudflared")
         );
+        assert_eq!(parsed.share.protocol, ShareProtocol::Quic);
         assert!(parsed.share.default_read_only);
         assert!(!parsed.share.require_token);
         assert_eq!(parsed.share.startup_timeout_secs, 15);
+
+        let auto_parsed =
+            KafuuConfig::from_toml_str_with_env("[share]\nprotocol = \"auto\"\n", |_| None)
+                .unwrap();
+        assert_eq!(auto_parsed.share.protocol, ShareProtocol::Auto);
+
+        let invalid_proto = "[share]\nprotocol = \"udp\"\n";
+        assert!(matches!(
+            KafuuConfig::from_toml_str_with_env(invalid_proto, |_| None).unwrap_err(),
+            KafuuError::Config(_)
+        ));
 
         let invalid_toml = r#"
 [share]

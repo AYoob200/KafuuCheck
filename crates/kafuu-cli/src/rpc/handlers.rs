@@ -188,6 +188,7 @@ impl RpcSession {
         };
 
         let target = opts.target.unwrap_or(ShareTarget::Studio);
+        let protocol = opts.protocol.unwrap_or(share_cfg.protocol);
         let target_url = match target {
             ShareTarget::Studio => self
                 .local_studio_url
@@ -221,6 +222,7 @@ impl RpcSession {
             .tunnel_manager
             .start(TunnelLaunchSpec {
                 target,
+                protocol,
                 target_url,
                 cloudflared_bin,
                 startup_timeout: Duration::from_secs(share_cfg.startup_timeout_secs),
