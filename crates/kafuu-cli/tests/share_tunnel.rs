@@ -167,7 +167,7 @@ async fn share_tunnel_lifecycle_auth_guard_and_readonly_e2e() {
             "jsonrpc": "2.0",
             "id": 4,
             "method": "share/start",
-            "params": { "target": "studio", "readOnly": true, "requireToken": true, "token": "secret-pin-99" }
+            "params": { "target": "studio", "protocol": "http2", "readOnly": true, "requireToken": true, "token": "secret-pin-99" }
         }))
         .send()
         .await
@@ -176,6 +176,7 @@ async fn share_tunnel_lifecycle_auth_guard_and_readonly_e2e() {
         .await
         .unwrap();
     assert_eq!(start_resp["result"]["active"], true);
+    assert_eq!(start_resp["result"]["protocol"], "http2");
     assert_eq!(
         start_resp["result"]["publicUrl"],
         "https://e2e-kafuu-test.trycloudflare.com"
@@ -238,6 +239,7 @@ async fn share_tunnel_lifecycle_auth_guard_and_readonly_e2e() {
         .await
         .unwrap();
     assert_eq!(remote_status["result"]["active"], true);
+    assert_eq!(remote_status["result"]["protocol"], "http2");
     assert!(remote_status["result"].get("shareUrlWithToken").is_none());
 
     let remote_stop: Value = client

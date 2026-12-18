@@ -5,7 +5,7 @@ use kafuu_cli::check_cmd::{
 use kafuu_cli::rpc;
 use kafuu_cli::rpc::handlers::RpcSession;
 use kafuu_cli::rpc::server::ServeOptions;
-use kafuu_core::model::ShareTarget;
+use kafuu_core::model::{ShareProtocol, ShareTarget};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -51,6 +51,23 @@ impl From<ShareTargetArg> for ShareTarget {
     }
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ShareProtocolArg {
+    Http2,
+    Quic,
+    Auto,
+}
+
+impl From<ShareProtocolArg> for ShareProtocol {
+    fn from(val: ShareProtocolArg) -> Self {
+        match val {
+            ShareProtocolArg::Http2 => Self::Http2,
+            ShareProtocolArg::Quic => Self::Quic,
+            ShareProtocolArg::Auto => Self::Auto,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Run HTTP + WebSocket JSON-RPC server with embedded Web UI
@@ -73,6 +90,9 @@ enum Commands {
         /// What to expose via the Quick Tunnel (studio UI+proxy or target API directly)
         #[arg(long, value_enum, default_value_t = ShareTargetArg::Studio)]
         share_target: ShareTargetArg,
+        /// Transport protocol for `cloudflared` (defaults to `[share].protocol` in kafuu.toml, or `http2`)
+        #[arg(long, value_enum)]
+        share_protocol: Option<ShareProtocolArg>,
         /// Custom access token/PIN for remote visitors (auto-generated if omitted)
         #[arg(long)]
         share_token: Option<String>,
@@ -158,6 +178,7 @@ async fn main() -> ExitCode {
             no_open,
             share,
             share_target,
+            share_protocol,
             share_token,
             share_no_auth,
             share_read_only,
@@ -172,6 +193,7 @@ async fn main() -> ExitCode {
                 open_browser: !no_open,
                 share,
                 share_target: share_target.into(),
+                share_protocol: share_protocol.map(Into::into),
                 share_token,
                 share_no_auth,
                 share_read_only,

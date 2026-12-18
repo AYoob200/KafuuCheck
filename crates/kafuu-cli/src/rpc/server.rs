@@ -11,7 +11,7 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use kafuu_core::model::{ShareStartOptions, ShareTarget, TunnelStatus};
+use kafuu_core::model::{ShareProtocol, ShareStartOptions, ShareTarget, TunnelStatus};
 use kafuu_core::WorkspaceEngine;
 use rust_embed::RustEmbed;
 use serde_json::json;
@@ -204,6 +204,7 @@ pub struct ServeOptions {
     pub open_browser: bool,
     pub share: bool,
     pub share_target: ShareTarget,
+    pub share_protocol: Option<ShareProtocol>,
     pub share_token: Option<String>,
     pub share_no_auth: bool,
     pub share_read_only: bool,
@@ -246,6 +247,7 @@ pub async fn run_serve_command(opts: ServeOptions) -> anyhow::Result<()> {
         let status = session
             .start_share_tunnel(ShareStartOptions {
                 target: Some(opts.share_target),
+                protocol: opts.share_protocol.or(Some(share_cfg.protocol)),
                 read_only: Some(read_only),
                 require_token: Some(require_token),
                 token: opts.share_token.clone(),
@@ -285,6 +287,7 @@ fn print_share_banner(status: &TunnelStatus) {
         eprintln!("  Share Link : {tok_url}");
     }
     eprintln!("  Target     : {target_name} ({target_url})");
+    eprintln!("  Protocol   : {}", status.protocol.as_cli_arg());
     if status.auth_enabled {
         eprintln!(
             "  Protection : Token Auth ENABLED | Read-Only: {}",
