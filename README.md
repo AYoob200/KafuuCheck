@@ -60,7 +60,7 @@ KafuuCheck/
 
 ## Download
 
-**Latest Release:** [`v2.4.0`](https://github.com/AYoob200/KafuuCheck/releases/tag/v2.4.0) — Prebuilt binaries for Windows and Linux are published on [GitHub Releases](https://github.com/AYoob200/KafuuCheck/releases/latest):
+**Latest Release:** [`v2.4.1`](https://github.com/AYoob200/KafuuCheck/releases/tag/v2.4.1) — Prebuilt binaries for Windows and Linux are published on [GitHub Releases](https://github.com/AYoob200/KafuuCheck/releases/latest):
 
 - **Windows (x86_64):** [kafuucheck-windows-x86_64.exe](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-windows-x86_64.exe)
 - **Linux (x86_64 binary):** [kafuucheck-linux-x86_64](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-linux-x86_64)
