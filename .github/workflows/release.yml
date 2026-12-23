@@ -41,12 +41,15 @@ jobs:
       - name: Build release binary
         run: cargo build --release --package kafuu-cli
 
-      - name: Package Windows binary
+      - name: Package Windows binaries (portable + GUI Setup installer)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
+          $env:KAFUU_PAYLOAD_EXE = (Resolve-Path target\release\kafuu.exe).Path
+          cargo build --release --package kafuu-installer
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target\release\kafuu.exe dist\kafuucheck-windows-x86_64.exe
+          Copy-Item target\release\kafuucheck-setup.exe dist\kafuucheck-setup-windows-x86_64.exe
 
       - name: Package Linux binary and archive
         if: matrix.os == 'ubuntu-latest'

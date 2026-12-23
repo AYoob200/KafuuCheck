@@ -60,9 +60,10 @@ KafuuCheck/
 
 ## Download
 
-**Latest Release:** [`v2.4.1`](https://github.com/AYoob200/KafuuCheck/releases/tag/v2.4.1) — Prebuilt binaries for Windows and Linux are published on [GitHub Releases](https://github.com/AYoob200/KafuuCheck/releases/latest):
+**Latest Release:** [`v2.4.2`](https://github.com/AYoob200/KafuuCheck/releases/tag/v2.4.2) — Prebuilt binaries for Windows and Linux are published on [GitHub Releases](https://github.com/AYoob200/KafuuCheck/releases/latest):
 
-- **Windows (x86_64):** [kafuucheck-windows-x86_64.exe](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-windows-x86_64.exe)
+- **Windows GUI Setup Installer (Recommended, x86_64):** [kafuucheck-setup-windows-x86_64.exe](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-setup-windows-x86_64.exe) — Per-user installer (no admin required) that adds `kafuu` to `PATH`, registers **"Open in KafuuCheck Studio"** in the folder right-click menu, creates Start Menu / Desktop shortcuts, and supports clean uninstall from Windows Settings.
+- **Windows Portable Binary (x86_64):** [kafuucheck-windows-x86_64.exe](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-windows-x86_64.exe)
 - **Linux (x86_64 binary):** [kafuucheck-linux-x86_64](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-linux-x86_64)
 - **Linux (x86_64 `.tar.gz`, preserves permissions):** [kafuucheck-linux-x86_64.tar.gz](https://github.com/AYoob200/KafuuCheck/releases/latest/download/kafuucheck-linux-x86_64.tar.gz)
 

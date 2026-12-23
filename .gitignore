@@ -1,4 +1,5 @@
 /target
+/dist
 /.kafuu
 /plan
 /progress-reports
@@ -8,3 +9,4 @@
 .DS_Store
 Thumbs.db
 .env
+/future
